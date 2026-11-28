@@ -269,7 +269,9 @@ def _call_gemini(
     if not api_key:
         raise AIError("Bạn chưa nhập Gemini API Key trong mục Cài đặt.")
 
-    model = str(config.get("gemini_model") or "gemini-2.5-flash").strip()
+    model = str(config.get("gemini_model") or "gemini-4-hydrogen").strip()
+    if model.startswith(("gemini-1.5", "gemini-2.0", "gemini-2.5")):
+        model = "gemini-4-hydrogen"
     currency = str(config.get("currency") or "VND")
     system_prompt = build_system_prompt(currency=currency)
 
@@ -301,10 +303,6 @@ def _call_gemini(
     else:
         raise AIError(f"Loại đầu vào không hỗ trợ: {input_type}")
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
-    )
     payload = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": [{"role": "user", "parts": parts}],
@@ -313,7 +311,34 @@ def _call_gemini(
             "responseMimeType": "application/json",
         },
     }
-    resp = _http_json(url, payload, headers={"Content-Type": "application/json"})
+
+    fallback_chain = [model]
+    for fb in ("gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+        if fb not in fallback_chain:
+            fallback_chain.append(fb)
+
+    resp = None
+    used_model = model
+    last_err: Exception | None = None
+    for candidate_model in fallback_chain:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{urllib.parse.quote(candidate_model, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+        )
+        try:
+            resp = _http_json(url, payload, headers={"Content-Type": "application/json"})
+            used_model = candidate_model
+            break
+        except AIError as e:
+            last_err = e
+            msg_str = str(e)
+            # Retry next model only on 404 (deprecated/not found) or 503 (temporary high demand)
+            if "HTTP 404" in msg_str or "HTTP 503" in msg_str:
+                continue
+            raise
+
+    if resp is None:
+        raise last_err or AIError("Không thể gọi Gemini API.")
 
     candidates = resp.get("candidates") or []
     if not candidates:
@@ -322,7 +347,7 @@ def _call_gemini(
     content_parts = candidates[0].get("content", {}).get("parts", [])
     raw_text = "".join(str(p.get("text") or "") for p in content_parts)
     parsed = extract_json_object(raw_text)
-    return sanitize_ai_result(parsed, source=input_type, provider=f"gemini:{model}")
+    return sanitize_ai_result(parsed, source=input_type, provider=f"gemini:{used_model}")
 
 
 def _transcribe_openai_whisper(

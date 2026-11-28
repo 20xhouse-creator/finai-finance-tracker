@@ -955,7 +955,7 @@ function renderSettingsForm() {
   const aiRadio = $(`input[name="ai_provider"][value="${c.ai_provider || "gemini"}"]`);
   if (aiRadio) aiRadio.checked = true;
   $("#cfg-gemini-key").value = "";
-  $("#cfg-gemini-model").value = c.gemini_model || "gemini-2.5-flash";
+  $("#cfg-gemini-model").value = c.gemini_model || "gemini-4-hydrogen";
   $("#gemini-key-status").textContent = c.gemini_api_key_set ? `Đã lưu (${c.gemini_api_key_masked})` : "Chưa lưu key";
   $("#gemini-key-status").className = "pill " + (c.gemini_api_key_set ? "ok" : "muted");
 

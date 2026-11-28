@@ -12,7 +12,7 @@ services:
       - key: AI_PROVIDER
         value: gemini
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-4-hydrogen
       - key: OPENAI_MODEL
         value: gpt-4o-mini
       - key: STORAGE_PROVIDER

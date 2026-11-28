@@ -41,11 +41,16 @@ class TestConfigAndAI(unittest.TestCase):
 
             # Updating model with __KEEP__ preserves original API key
             saved2 = cfg_mod.save_config(
-                {"gemini_model": "gemini-2.5-pro", "gemini_api_key": "__KEEP__"},
+                {"gemini_model": "gemini-4-argon", "gemini_api_key": "__KEEP__"},
                 config_path=p,
             )
             self.assertEqual(saved2["gemini_api_key"], "AIzaSecret12345678")
-            self.assertEqual(saved2["gemini_model"], "gemini-2.5-pro")
+            self.assertEqual(saved2["gemini_model"], "gemini-4-argon")
+
+            # Deprecated 2.0/2.5 model auto-upgrades to gemini-4-hydrogen on load
+            cfg_mod.save_config({"gemini_model": "gemini-2.0-flash"}, config_path=p)
+            reloaded = cfg_mod.load_config(config_path=p)
+            self.assertEqual(reloaded["gemini_model"], "gemini-4-hydrogen")
 
     def test_extract_json_and_sanitize(self) -> None:
         raw = """```json
@@ -59,7 +64,7 @@ class TestConfigAndAI(unittest.TestCase):
         }
         ```"""
         parsed = ai_service.extract_json_object(raw)
-        clean = ai_service.sanitize_ai_result(parsed, source="voice", provider="gemini:gemini-2.5-flash", today_str="2026-11-28")
+        clean = ai_service.sanitize_ai_result(parsed, source="voice", provider="gemini:gemini-4-hydrogen", today_str="2026-11-28")
         self.assertEqual(len(clean["transactions"]), 2)
         self.assertEqual(clean["transactions"][0]["amount"], 55000.0)
         self.assertEqual(clean["transactions"][1]["category"], "Thưởng & Hoa hồng")
@@ -95,7 +100,7 @@ class TestConfigAndAI(unittest.TestCase):
                 }
             ]
         }
-        c = {"ai_provider": "gemini", "gemini_api_key": "test-key", "gemini_model": "gemini-2.5-flash"}
+        c = {"ai_provider": "gemini", "gemini_api_key": "test-key", "gemini_model": "gemini-4-hydrogen"}
         b64 = base64.b64encode(b"fake-bytes").decode("ascii")
 
         for mode, mime in [("text", ""), ("image", "image/jpeg"), ("voice", "audio/webm;codecs=opus")]:

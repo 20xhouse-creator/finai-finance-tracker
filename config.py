@@ -32,7 +32,7 @@ DEFAULT_CATEGORIES: list[dict[str, str]] = [
 DEFAULT_CONFIG: dict[str, Any] = {
     "ai_provider": "gemini",  # "gemini" | "openai"
     "gemini_api_key": "",
-    "gemini_model": "gemini-2.5-flash",
+    "gemini_model": "gemini-4-hydrogen",
     "openai_api_key": "",
     "openai_model": "gpt-4o-mini",
     "openai_whisper_model": "whisper-1",
@@ -113,6 +113,11 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
             cfg["storage_provider"] = "supabase"
         elif cfg.get("google_sheets_url"):
             cfg["storage_provider"] = "google_sheets"
+
+    # Auto-upgrade deprecated Gemini 1.5 / 2.0 / 2.5 models to gemini-4-hydrogen
+    gm = str(cfg.get("gemini_model") or "").strip()
+    if not gm or gm.startswith(("gemini-1.5", "gemini-2.0", "gemini-2.5")):
+        cfg["gemini_model"] = "gemini-4-hydrogen"
 
     return cfg
 
