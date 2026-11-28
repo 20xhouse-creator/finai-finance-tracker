@@ -1,0 +1,319 @@
+"""Automated unit and HTTP integration tests for FinAI."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import ai_service
+import auth as auth_mod
+import config as cfg_mod
+import server as srv_mod
+import storage as st_mod
+
+
+class TestConfigAndAI(unittest.TestCase):
+    def test_config_save_and_keep_secret(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.json"
+            saved = cfg_mod.save_config(
+                {"ai_provider": "gemini", "gemini_api_key": "AIzaSecret12345678"},
+                config_path=p,
+            )
+            self.assertEqual(saved["gemini_api_key"], "AIzaSecret12345678")
+
+            pub = cfg_mod.get_public_config(saved)
+            self.assertTrue(pub["gemini_api_key_set"])
+            self.assertEqual(pub["gemini_api_key"], "")
+            self.assertEqual(pub["gemini_api_key_masked"], "AIza...5678")
+
+            # Updating model with __KEEP__ preserves original API key
+            saved2 = cfg_mod.save_config(
+                {"gemini_model": "gemini-2.5-pro", "gemini_api_key": "__KEEP__"},
+                config_path=p,
+            )
+            self.assertEqual(saved2["gemini_api_key"], "AIzaSecret12345678")
+            self.assertEqual(saved2["gemini_model"], "gemini-2.5-pro")
+
+    def test_extract_json_and_sanitize(self) -> None:
+        raw = """```json
+        {
+          "transcript": "Ăn phở 55k và nhận thưởng 2 triệu",
+          "summary": "2 giao dịch",
+          "transactions": [
+            {"date": "2026-11-28", "type": "expense", "amount": "55000", "category": "Ăn uống", "description": "Phở bò"},
+            {"date": "invalid-date", "type": "income", "amount": 2000000, "category": "Thưởng", "description": "Thưởng nóng"}
+          ]
+        }
+        ```"""
+        parsed = ai_service.extract_json_object(raw)
+        clean = ai_service.sanitize_ai_result(parsed, source="voice", provider="gemini:gemini-2.5-flash", today_str="2026-11-28")
+        self.assertEqual(len(clean["transactions"]), 2)
+        self.assertEqual(clean["transactions"][0]["amount"], 55000.0)
+        self.assertEqual(clean["transactions"][1]["category"], "Thưởng & Hoa hồng")
+        self.assertEqual(clean["transactions"][1]["date"], "2026-11-28")
+
+    @mock.patch("ai_service._http_json")
+    def test_gemini_multimodal_payloads(self, mock_http: mock.MagicMock) -> None:
+        mock_http.return_value = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "transcript": "Hóa đơn cafe 49k",
+                                        "summary": "1 khoản ăn uống",
+                                        "transactions": [
+                                            {
+                                                "date": "2026-11-28",
+                                                "type": "expense",
+                                                "amount": 49000,
+                                                "category": "Ăn uống",
+                                                "description": "Cafe sữa",
+                                                "merchant": "Highlands",
+                                            }
+                                        ],
+                                    }
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+        c = {"ai_provider": "gemini", "gemini_api_key": "test-key", "gemini_model": "gemini-2.5-flash"}
+        b64 = base64.b64encode(b"fake-bytes").decode("ascii")
+
+        for mode, mime in [("text", ""), ("image", "image/jpeg"), ("voice", "audio/webm;codecs=opus")]:
+            res = ai_service.parse_expense_with_ai(
+                c,
+                input_type=mode,
+                text="Cafe 49k",
+                media_base64=f"data:{mime};base64,{b64}" if mime else "",
+                media_mime=mime,
+            )
+            self.assertEqual(res["transactions"][0]["amount"], 49000.0)
+            self.assertEqual(res["source"], mode)
+
+    @mock.patch("ai_service._http_json")
+    @mock.patch("ai_service._transcribe_openai_whisper")
+    def test_openai_voice_pipeline(self, mock_whisper: mock.MagicMock, mock_http: mock.MagicMock) -> None:
+        mock_whisper.return_value = "Đổ xăng 100k ở Petrolimex"
+        mock_http.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "summary": "1 khoản di chuyển",
+                                "transactions": [
+                                    {
+                                        "date": "2026-11-28",
+                                        "type": "expense",
+                                        "amount": 100000,
+                                        "category": "Di chuyển",
+                                        "description": "Đổ xăng",
+                                        "merchant": "Petrolimex",
+                                    }
+                                ],
+                            }
+                        )
+                    }
+                }
+            ]
+        }
+        c = {"ai_provider": "openai", "openai_api_key": "sk-test", "openai_model": "gpt-4o-mini"}
+        b64 = base64.b64encode(b"fake-audio").decode("ascii")
+        res = ai_service.parse_expense_with_ai(c, input_type="voice", media_base64=b64, media_mime="audio/webm")
+        self.assertEqual(res["transcript"], "Đổ xăng 100k ở Petrolimex")
+        self.assertEqual(res["transactions"][0]["category"], "Di chuyển")
+
+
+class TestHTTPServerIntegration(unittest.TestCase):
+    def setUp(self) -> None:
+        os.environ["FINAI_QUIET"] = "1"
+        self.tmpdir = tempfile.TemporaryDirectory()
+        tmp = Path(self.tmpdir.name)
+
+        class TestHandler(srv_mod.FinanceRequestHandler):
+            config_path = tmp / "config.json"
+            sqlite_path = tmp / "finance.db"
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), TestHandler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmpdir.cleanup()
+
+    def _req(self, method: str, path: str, body: dict | None = None, cookie: str = ""):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        if cookie:
+            headers["Cookie"] = cookie
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read(), resp.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers
+
+    def test_full_end_to_end_api_and_static(self) -> None:
+        # Static HTML/JS/CSS served
+        status, html, _ = self._req("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"FinAI", html)
+
+        # Integrations endpoint
+        status, raw, _ = self._req("GET", "/api/integrations")
+        self.assertEqual(status, 200)
+        integ = json.loads(raw)
+        self.assertIn("doPost", integ["google_apps_script"])
+        self.assertIn("CREATE TABLE", integ["supabase_schema"])
+
+        # Seed demo data & inspect dashboard + budget alerts
+        status, raw, _ = self._req("POST", "/api/demo/seed", {"month": "2026-11"})
+        self.assertEqual(status, 200)
+
+        status, raw, _ = self._req("GET", "/api/dashboard?month=2026-11")
+        dash = json.loads(raw)
+        self.assertGreater(dash["summary"]["total_income"], 0)
+        self.assertGreater(dash["summary"]["total_expense"], 0)
+        self.assertGreaterEqual(len(dash["alerts"]), 2)  # Ăn uống exceeded + Mua sắm warning
+        self.assertEqual(len(dash["monthly_series"]), 6)
+
+        # Create, Update, Delete transaction
+        status, raw, _ = self._req(
+            "POST",
+            "/api/transactions",
+            {
+                "date": "2026-11-28",
+                "type": "expense",
+                "amount": 75000,
+                "category": "Ăn uống",
+                "description": "Cơm tấm sườn bì",
+                "source": "text",
+            },
+        )
+        self.assertEqual(status, 201)
+        tx_id = json.loads(raw)["transactions"][0]["id"]
+
+        status, raw, _ = self._req("PUT", f"/api/transactions/{tx_id}", {"amount": 85000})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["transaction"]["amount"], 85000.0)
+
+        # Copy previous month budgets to next month
+        status, raw, _ = self._req("POST", "/api/budgets/copy-prev", {"month": "2026-12"})
+        self.assertEqual(status, 200)
+        self.assertGreater(json.loads(raw)["copied"], 0)
+
+        # Export CSV
+        status, csv_bytes, headers = self._req("GET", "/api/export/csv?month=2026-11")
+        self.assertEqual(status, 200)
+        self.assertTrue(csv_bytes.startswith(b"\xef\xbb\xbf"))
+        self.assertIn("Cơm tấm sườn bì".encode("utf-8"), csv_bytes)
+
+        # Delete transaction
+        status, raw, _ = self._req("DELETE", f"/api/transactions/{tx_id}")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)["deleted"])
+
+    def test_pin_lock_auth_and_rate_limit(self) -> None:
+        auth_mod.reset_rate_limits()
+        old_env_pin = os.environ.pop("FINAI_PIN", None)
+        try:
+            # Initially unlocked & PIN disabled
+            status, raw, _ = self._req("GET", "/api/auth/status")
+            self.assertEqual(status, 200)
+            st = json.loads(raw)
+            self.assertFalse(st["pin_enabled"])
+            self.assertTrue(st["unlocked"])
+
+            # Enable 6-digit PIN
+            status, raw, headers = self._req(
+                "POST",
+                "/api/auth/pin",
+                {"action": "set", "new_pin": "258099"},
+            )
+            self.assertEqual(status, 200)
+            cookie_hdr = headers.get("Set-Cookie", "")
+            self.assertIn("finai_session=", cookie_hdr)
+            session_cookie = cookie_hdr.split(";")[0]
+
+            # Without cookie, protected API must return 401 locked
+            status, raw, _ = self._req("GET", "/api/transactions")
+            self.assertEqual(status, 401)
+            self.assertTrue(json.loads(raw).get("locked"))
+
+            # Health & static PWA manifest remain accessible while locked
+            status, _, _ = self._req("GET", "/api/health")
+            self.assertEqual(status, 200)
+            status, mraw, _ = self._req("GET", "/manifest.json")
+            self.assertEqual(status, 200)
+            self.assertIn(b"FinAI", mraw)
+
+            # With session cookie, protected API works
+            status, _, _ = self._req("GET", "/api/transactions", cookie=session_cookie)
+            self.assertEqual(status, 200)
+
+            # Wrong PIN fails and triggers lockout on 5th attempt
+            for i in range(4):
+                status, _, _ = self._req("POST", "/api/auth/unlock", {"pin": "000000"})
+                self.assertEqual(status, 401)
+            status, _, _ = self._req("POST", "/api/auth/unlock", {"pin": "000000"})
+            self.assertEqual(status, 401)
+            status, _, _ = self._req("POST", "/api/auth/unlock", {"pin": "258099"})
+            self.assertEqual(status, 429)
+
+            # Reset rate limit -> correct PIN unlocks and issues valid cookie
+            auth_mod.reset_rate_limits()
+            status, raw, headers = self._req("POST", "/api/auth/unlock", {"pin": "258099"})
+            self.assertEqual(status, 200)
+            new_cookie = headers.get("Set-Cookie", "").split(";")[0]
+            status, _, _ = self._req("GET", "/api/dashboard?month=2026-11", cookie=new_cookie)
+            self.assertEqual(status, 200)
+
+            # Disable PIN requires current PIN
+            status, _, _ = self._req(
+                "POST",
+                "/api/auth/pin",
+                {"action": "disable", "current_pin": "111111"},
+                cookie=new_cookie,
+            )
+            self.assertEqual(status, 400)
+            status, _, _ = self._req(
+                "POST",
+                "/api/auth/pin",
+                {"action": "disable", "current_pin": "258099"},
+                cookie=new_cookie,
+            )
+            self.assertEqual(status, 200)
+
+            # Unlocked again without cookie
+            status, _, _ = self._req("GET", "/api/transactions")
+            self.assertEqual(status, 200)
+        finally:
+            if old_env_pin is not None:
+                os.environ["FINAI_PIN"] = old_env_pin
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

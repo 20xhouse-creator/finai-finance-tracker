@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#4f46e5" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="FinAI" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <title>FinAI — Quản lý Tài chính Thông minh</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Desktop Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">₫</div>
+        <div>
+          <div class="brand-name">FinAI</div>
+          <div class="brand-sub">Tài chính thông minh</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-icon">📊</span><span>Tổng quan</span>
+        </button>
+        <button class="nav-item" data-view="ai-input">
+          <span class="nav-icon">✨</span><span>Nhập bằng AI</span>
+        </button>
+        <button class="nav-item" data-view="transactions">
+          <span class="nav-icon">🧾</span><span>Sổ giao dịch</span>
+        </button>
+        <button class="nav-item" data-view="budgets">
+          <span class="nav-icon">🎯</span><span>Ngân sách tháng</span>
+          <span id="sidebar-alert-badge" class="badge-dot hidden">0</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">⚙️</span><span>Cài đặt & Cloud</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="sidebar-ai-pill" title="Nhấn để mở Cài đặt AI">
+          <span class="dot"></span>
+          <span id="sidebar-ai-text">Gemini API</span>
+        </div>
+        <div class="status-pill secondary" id="sidebar-storage-pill" title="Chế độ lưu trữ hiện tại">
+          <span>💾</span>
+          <span id="sidebar-storage-text">SQLite cục bộ</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="mobile-brand">
+            <span class="brand-logo sm">₫</span>
+            <strong>FinAI</strong>
+          </div>
+          <h1 id="page-title" class="page-title">Tổng quan tài chính</h1>
+        </div>
+
+        <div class="topbar-right">
+          <div class="month-picker">
+            <button id="btn-prev-month" class="icon-btn" title="Tháng trước">◀</button>
+            <input type="month" id="month-input" aria-label="Chọn tháng" />
+            <button id="btn-next-month" class="icon-btn" title="Tháng sau">▶</button>
+          </div>
+          <button id="btn-lock-app" class="icon-btn hidden" title="Khóa ứng dụng bằng mã PIN">🔒</button>
+          <button id="btn-theme" class="icon-btn" title="Đổi giao diện Sáng / Tối">🌙</button>
+          <button id="btn-quick-ai" class="btn btn-primary btn-sm">
+            <span>✨</span><span class="hide-xs">Nhập AI</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- Global API Setup Notice -->
+        <div id="api-setup-banner" class="banner banner-info hidden">
+          <div class="banner-body">
+            <strong>Chưa cấu hình AI API Key</strong>
+            <span>Hãy thêm Gemini API Key (có gói miễn phí) hoặc OpenAI API Key trong phần Cài đặt để phân loại chi tiêu từ văn bản, giọng nói và ảnh hóa đơn.</span>
+          </div>
+          <div class="banner-actions">
+            <button id="btn-banner-demo" class="btn btn-ghost btn-sm">Nạp dữ liệu mẫu</button>
+            <button id="btn-banner-settings" class="btn btn-primary btn-sm">Cài đặt ngay</button>
+          </div>
+        </div>
+
+        <!-- VIEW 1: DASHBOARD -->
+        <section id="view-dashboard" class="view active">
+          <!-- Budget Alerts -->
+          <div id="dashboard-alerts" class="alerts-stack hidden"></div>
+
+          <!-- Quick Launch AI Strip -->
+          <div class="card quick-ai-strip">
+            <div>
+              <div class="quick-ai-title">Ghi chép siêu tốc bằng AI</div>
+              <div class="muted text-sm">Gõ tự nhiên, nói bằng micro hoặc chụp/dán hóa đơn — AI tự bóc tách & phân loại.</div>
+            </div>
+            <div class="quick-ai-btns">
+              <button class="chip-btn" data-jump-ai="text">✍️ Văn bản</button>
+              <button class="chip-btn" data-jump-ai="voice">🎙️ Giọng nói</button>
+              <button class="chip-btn" data-jump-ai="image">📷 Ảnh hóa đơn</button>
+            </div>
+          </div>
+
+          <!-- KPI Cards -->
+          <div class="kpi-grid">
+            <div class="card kpi-card">
+              <div class="kpi-label">Tổng thu nhập</div>
+              <div class="kpi-value income" id="kpi-income">0 đ</div>
+              <div class="kpi-sub" id="kpi-income-sub">Trong tháng</div>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-label">Tổng chi tiêu</div>
+              <div class="kpi-value expense" id="kpi-expense">0 đ</div>
+              <div class="kpi-sub" id="kpi-tx-count">0 giao dịch</div>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-label">Số dư ròng</div>
+              <div class="kpi-value" id="kpi-balance">0 đ</div>
+              <div class="kpi-sub" id="kpi-savings">Tỷ lệ tiết kiệm: 0%</div>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-label">Ngân sách tháng</div>
+              <div class="kpi-value" id="kpi-budget">Chưa đặt</div>
+              <div class="progress-track sm">
+                <div id="kpi-budget-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div class="kpi-sub" id="kpi-budget-sub">Thiết lập ở mục Ngân sách</div>
+            </div>
+          </div>
+
+          <!-- Charts Row -->
+          <div class="charts-grid">
+            <div class="card chart-card">
+              <div class="card-header">
+                <h3>Chi tiêu theo danh mục</h3>
+                <span class="muted text-xs" id="chart-cat-total">0 đ</span>
+              </div>
+              <div class="chart-wrap donut-wrap">
+                <canvas id="chart-category"></canvas>
+                <div id="chart-category-empty" class="empty-chart hidden">Chưa có dữ liệu chi tiêu tháng này</div>
+              </div>
+              <div id="category-legend" class="category-legend"></div>
+            </div>
+
+            <div class="card chart-card">
+              <div class="card-header">
+                <h3>Xu hướng Thu & Chi</h3>
+                <div class="segmented">
+                  <button class="seg-btn active" data-trend="daily">Theo ngày</button>
+                  <button class="seg-btn" data-trend="monthly">6 tháng</button>
+                </div>
+              </div>
+              <div class="chart-wrap bar-wrap">
+                <canvas id="chart-trend"></canvas>
+                <div id="chart-trend-empty" class="empty-chart hidden">Chưa có dữ liệu biểu đồ</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bottom Grid: Recent & Budgets -->
+          <div class="bottom-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3>Giao dịch gần đây</h3>
+                <button class="link-btn" data-view-link="transactions">Xem tất cả →</button>
+              </div>
+              <div id="dashboard-recent" class="recent-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Tiến độ ngân sách</h3>
+                <button class="link-btn" data-view-link="budgets">Quản lý →</button>
+              </div>
+              <div id="dashboard-budgets" class="budget-mini-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: AI SMART INPUT -->
+        <section id="view-ai-input" class="view">
+          <div class="card ai-studio">
+            <div class="ai-studio-header">
+              <div class="mode-tabs">
+                <button class="mode-tab active" data-mode="text">✍️ Văn bản</button>
+                <button class="mode-tab" data-mode="voice">🎙️ Giọng nói</button>
+                <button class="mode-tab" data-mode="image">📷 Ảnh hóa đơn</button>
+              </div>
+
+              <div class="ai-controls">
+                <select id="ai-provider-override" class="select-sm" title="Chọn AI xử lý">
+                  <option value="gemini">Gemini API</option>
+                  <option value="openai">OpenAI (ChatGPT)</option>
+                </select>
+                <label class="toggle-inline">
+                  <input type="checkbox" id="toggle-auto-save" />
+                  <span>Tự lưu ngay</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Panel: Text -->
+            <div id="ai-panel-text" class="ai-panel active">
+              <label class="field-label" for="ai-text-input">Nhập chi tiêu hoặc thu nhập như cách bạn nhắn tin (có thể nhập nhiều khoản cùng lúc):</label>
+              <textarea
+                id="ai-text-input"
+                rows="4"
+                placeholder="Ví dụ: Sáng ăn phở 55k, uống cafe Highlands 49k, chiều đổ xăng 100k. Hôm qua nhận lương freelance 3tr5."
+              ></textarea>
+              <div class="example-chips">
+                <span class="muted text-xs">Gợi ý nhanh:</span>
+                <button class="example-chip" type="button" data-sample="Sáng ăn bún bò 55k, uống trà sữa 45k, gửi xe 10k">🍜 Ăn uống + gửi xe</button>
+                <button class="example-chip" type="button" data-sample="Đổ xăng 120k, đi siêu thị WinMart hết 680k hôm qua">🛒 Siêu thị & xăng</button>
+                <button class="example-chip" type="button" data-sample="Nhận lương tháng 18 triệu, đóng tiền nhà 5tr5 và tiền điện 850k">💼 Lương & hóa đơn</button>
+              </div>
+              <div class="panel-actions">
+                <span class="muted text-xs">Mẹo: Nhấn Ctrl + Enter để phân tích nhanh</span>
+                <button id="btn-parse-text" class="btn btn-primary">✨ Phân tích & Phân loại</button>
+              </div>
+            </div>
+
+            <!-- Panel: Voice -->
+            <div id="ai-panel-voice" class="ai-panel">
+              <div class="voice-box">
+                <button id="btn-record-voice" class="mic-circle" type="button" aria-label="Ghi âm giọng nói">
+                  <span class="mic-icon">🎙️</span>
+                </button>
+                <div id="voice-status" class="voice-status">Nhấn nút micro để bắt đầu nói khoản thu/chi của bạn</div>
+                <div id="voice-timer" class="voice-timer">00:00</div>
+                <div id="voice-wave" class="voice-wave hidden">
+                  <span></span><span></span><span></span><span></span><span></span>
+                </div>
+
+                <div class="voice-or">hoặc tải tệp ghi âm có sẵn</div>
+                <label class="btn btn-ghost btn-sm file-btn">
+                  📂 Chọn tệp âm thanh (.mp3, .m4a, .wav, .webm)
+                  <input type="file" id="voice-file-input" accept="audio/*" hidden />
+                </label>
+
+                <div id="voice-preview-wrap" class="voice-preview hidden">
+                  <audio id="voice-audio-player" controls></audio>
+                  <button id="btn-clear-voice" class="btn btn-ghost btn-sm" type="button">Xóa bản ghi</button>
+                </div>
+              </div>
+
+              <div class="field-row">
+                <input type="text" id="voice-extra-note" placeholder="Ghi chú thêm (tùy chọn, VD: ghi âm cho ngày hôm qua)..." />
+                <button id="btn-parse-voice" class="btn btn-primary" disabled>✨ Phân tích giọng nói</button>
+              </div>
+            </div>
+
+            <!-- Panel: Image -->
+            <div id="ai-panel-image" class="ai-panel">
+              <div id="image-dropzone" class="dropzone" tabindex="0">
+                <div class="dropzone-empty" id="image-dropzone-empty">
+                  <div class="dropzone-icon">📷</div>
+                  <div class="dropzone-title">Kéo thả ảnh hóa đơn / bill chuyển khoản vào đây</div>
+                  <div class="muted text-sm">Hỗ trợ chụp trực tiếp trên điện thoại hoặc <strong>dán ảnh bằng Ctrl + V</strong></div>
+                  <div class="dropzone-btns">
+                    <label class="btn btn-primary btn-sm file-btn">
+                      🖼️ Chọn ảnh từ máy
+                      <input type="file" id="image-file-input" accept="image/*" hidden />
+                    </label>
+                    <label class="btn btn-ghost btn-sm file-btn">
+                      📸 Chụp ảnh hóa đơn
+                      <input type="file" id="image-camera-input" accept="image/*" capture="environment" hidden />
+                    </label>
+                  </div>
+                </div>
+
+                <div id="image-preview-wrap" class="image-preview-wrap hidden">
+                  <img id="image-preview-el" alt="Xem trước hóa đơn" />
+                  <button id="btn-clear-image" class="btn btn-danger btn-sm img-clear-btn" type="button">✕ Đổi ảnh khác</button>
+                </div>
+              </div>
+
+              <div class="field-row">
+                <input type="text" id="image-extra-note" placeholder="Ghi chú thêm cho AI (tùy chọn, VD: Chia đôi hóa đơn này, hoặc tách từng món)..." />
+                <button id="btn-parse-image" class="btn btn-primary" disabled>✨ Quét & Phân loại ảnh</button>
+              </div>
+            </div>
+
+            <!-- Loading indicator -->
+            <div id="ai-loading" class="ai-loading hidden">
+              <div class="spinner"></div>
+              <span id="ai-loading-text">AI đang phân tích và phân loại chi tiêu của bạn...</span>
+            </div>
+          </div>
+
+          <!-- AI Review & Confirm Card -->
+          <div id="ai-result-card" class="card ai-result hidden">
+            <div class="card-header">
+              <div>
+                <h3>Kết quả AI bóc tách</h3>
+                <div id="ai-result-summary" class="muted text-sm"></div>
+              </div>
+              <span id="ai-result-provider" class="pill"></span>
+            </div>
+
+            <div id="ai-transcript-box" class="transcript-box hidden">
+              <strong>Nội dung AI nghe / đọc được:</strong>
+              <p id="ai-transcript-text"></p>
+            </div>
+
+            <div id="ai-review-list" class="review-list"></div>
+
+            <div class="review-footer">
+              <button id="btn-ai-add-row" class="btn btn-ghost btn-sm" type="button">+ Thêm dòng</button>
+              <div class="review-footer-right">
+                <button id="btn-ai-discard" class="btn btn-ghost" type="button">Hủy</button>
+                <button id="btn-ai-save-all" class="btn btn-primary" type="button">💾 Lưu tất cả vào sổ</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: TRANSACTIONS -->
+        <section id="view-transactions" class="view">
+          <div class="card">
+            <div class="toolbar">
+              <div class="toolbar-filters">
+                <input type="search" id="tx-search" placeholder="Tìm mô tả, cửa hàng, ghi chú..." />
+                <select id="tx-filter-type">
+                  <option value="">Tất cả loại</option>
+                  <option value="expense">Chi tiêu</option>
+                  <option value="income">Thu nhập</option>
+                </select>
+                <select id="tx-filter-cat">
+                  <option value="">Tất cả danh mục</option>
+                </select>
+                <select id="tx-filter-source">
+                  <option value="">Mọi nguồn</option>
+                  <option value="text">✍️ Văn bản AI</option>
+                  <option value="voice">🎙️ Giọng nói AI</option>
+                  <option value="image">📷 Ảnh hóa đơn AI</option>
+                  <option value="manual">✏️ Thủ công</option>
+                </select>
+                <label class="toggle-inline">
+                  <input type="checkbox" id="tx-all-time" />
+                  <span>Tất cả tháng</span>
+                </label>
+              </div>
+              <div class="toolbar-actions">
+                <button id="btn-export-csv" class="btn btn-ghost btn-sm">📥 Xuất CSV</button>
+                <button id="btn-add-manual" class="btn btn-primary btn-sm">+ Thêm thủ công</button>
+              </div>
+            </div>
+
+            <div class="tx-summary-bar" id="tx-summary-bar"></div>
+
+            <div class="table-wrap">
+              <table class="tx-table">
+                <thead>
+                  <tr>
+                    <th>Ngày</th>
+                    <th>Danh mục</th>
+                    <th>Mô tả & Cửa hàng</th>
+                    <th>Nguồn</th>
+                    <th class="right">Số tiền</th>
+                    <th class="right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="tx-table-body"></tbody>
+              </table>
+            </div>
+            <div id="tx-empty" class="empty-state hidden">
+              <div class="empty-icon">🧾</div>
+              <p>Chưa có giao dịch nào phù hợp với bộ lọc.</p>
+              <button class="btn btn-primary btn-sm" data-jump-ai="text">✨ Nhập giao dịch đầu tiên bằng AI</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: BUDGETS -->
+        <section id="view-budgets" class="view">
+          <div id="budgets-alerts" class="alerts-stack hidden"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Thiết lập hạn mức ngân sách tháng <span id="budget-month-label"></span></h3>
+                <div class="muted text-sm">Hệ thống sẽ cảnh báo khi chi tiêu đạt ngưỡng cảnh báo hoặc vượt 100%.</div>
+              </div>
+              <button id="btn-copy-prev-budget" class="btn btn-ghost btn-sm">📋 Chép từ tháng trước</button>
+            </div>
+
+            <form id="budget-form" class="budget-form">
+              <select id="budget-category" required></select>
+              <input type="number" id="budget-amount" min="1000" step="1000" placeholder="Hạn mức (VD: 3000000)" required />
+              <button type="submit" class="btn btn-primary">Lưu hạn mức</button>
+            </form>
+          </div>
+
+          <div id="budget-cards-grid" class="budget-cards-grid"></div>
+          <div id="budgets-empty" class="card empty-state hidden">
+            <div class="empty-icon">🎯</div>
+            <p>Tháng này bạn chưa thiết lập hạn mức ngân sách nào.</p>
+            <span class="muted text-sm">Hãy đặt "Tổng ngân sách tháng" hoặc hạn mức từng danh mục ở biểu mẫu phía trên.</span>
+          </div>
+        </section>
+
+        <!-- VIEW 5: SETTINGS -->
+        <section id="view-settings" class="view">
+          <div class="settings-grid">
+            <!-- AI Provider Settings -->
+            <div class="card">
+              <div class="card-header">
+                <h3>🤖 Cài đặt AI API (Gemini & OpenAI)</h3>
+              </div>
+
+              <div class="form-group">
+                <label class="field-label">Nhà cung cấp AI mặc định</label>
+                <div class="radio-cards">
+                  <label class="radio-card">
+                    <input type="radio" name="ai_provider" value="gemini" checked />
+                    <div>
+                      <strong>Gemini API</strong>
+                      <div class="muted text-xs">Hỗ trợ Text + Ảnh + Giọng nói gốc trong 1 API, có gói miễn phí</div>
+                    </div>
+                  </label>
+                  <label class="radio-card">
+                    <input type="radio" name="ai_provider" value="openai" />
+                    <div>
+                      <strong>OpenAI (ChatGPT) API</strong>
+                      <div class="muted text-xs">GPT-4o / GPT-4o-mini (Text & Vision) + Whisper (Giọng nói)</div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div class="settings-subbox">
+                <div class="subbox-title">
+                  <strong>Google Gemini API</strong>
+                  <span id="gemini-key-status" class="pill muted">Chưa lưu key</span>
+                </div>
+                <div class="form-row-2">
+                  <div class="form-group">
+                    <label class="field-label">Gemini API Key</label>
+                    <input type="password" id="cfg-gemini-key" placeholder="AIza... (để trống nếu giữ nguyên key cũ)" autocomplete="off" />
+                  </div>
+                  <div class="form-group">
+                    <label class="field-label">Model Gemini</label>
+                    <select id="cfg-gemini-model">
+                      <option value="gemini-2.5-flash">gemini-2.5-flash (Khuyên dùng - Nhanh & chuẩn)</option>
+                      <option value="gemini-2.5-pro">gemini-2.5-pro (Chính xác cao)</option>
+                      <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-subbox">
+                <div class="subbox-title">
+                  <strong>OpenAI / ChatGPT API</strong>
+                  <span id="openai-key-status" class="pill muted">Chưa lưu key</span>
+                </div>
+                <div class="form-row-2">
+                  <div class="form-group">
+                    <label class="field-label">OpenAI API Key</label>
+                    <input type="password" id="cfg-openai-key" placeholder="sk-... (để trống nếu giữ nguyên key cũ)" autocomplete="off" />
+                  </div>
+                  <div class="form-group">
+                    <label class="field-label">Model ChatGPT</label>
+                    <select id="cfg-openai-model">
+                      <option value="gpt-4o-mini">gpt-4o-mini (Nhanh, chi phí thấp)</option>
+                      <option value="gpt-4o">gpt-4o (Mạnh nhất cho hóa đơn phức tạp)</option>
+                      <option value="gpt-4.1-mini">gpt-4.1-mini</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-actions">
+                <button id="btn-save-ai-cfg" class="btn btn-primary" type="button">💾 Lưu cài đặt AI</button>
+                <button id="btn-test-gemini" class="btn btn-ghost btn-sm" type="button">⚡ Thử Gemini</button>
+                <button id="btn-test-openai" class="btn btn-ghost btn-sm" type="button">⚡ Thử OpenAI</button>
+              </div>
+            </div>
+
+            <!-- Storage / Cloud Sync Settings -->
+            <div class="card">
+              <div class="card-header">
+                <h3>☁️ Lưu trữ & Đồng bộ Cloud</h3>
+              </div>
+
+              <div class="form-group">
+                <label class="field-label">Nơi lưu trữ dữ liệu</label>
+                <div class="radio-cards cols-3">
+                  <label class="radio-card">
+                    <input type="radio" name="storage_provider" value="sqlite" checked />
+                    <div>
+                      <strong>SQLite cục bộ</strong>
+                      <div class="muted text-xs">Chạy ngay trên máy, không cần cấu hình</div>
+                    </div>
+                  </label>
+                  <label class="radio-card">
+                    <input type="radio" name="storage_provider" value="google_sheets" />
+                    <div>
+                      <strong>Google Sheets</strong>
+                      <div class="muted text-xs">Lưu trực tiếp vào bảng tính Google của bạn</div>
+                    </div>
+                  </label>
+                  <label class="radio-card">
+                    <input type="radio" name="storage_provider" value="supabase" />
+                    <div>
+                      <strong>Supabase</strong>
+                      <div class="muted text-xs">Cloud PostgreSQL tốc độ cao, miễn phí</div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Google Sheets Panel -->
+              <div id="storage-panel-google_sheets" class="settings-subbox hidden">
+                <div class="subbox-title">
+                  <strong>Cấu hình Google Sheets (Apps Script)</strong>
+                  <button id="btn-copy-gs" class="btn btn-ghost btn-xs" type="button">📋 Copy mã Apps Script</button>
+                </div>
+                <div class="form-group">
+                  <label class="field-label">Google Apps Script Web App URL</label>
+                  <input type="url" id="cfg-gs-url" placeholder="https://script.google.com/macros/s/.../exec" />
+                </div>
+                <div class="form-group">
+                  <label class="field-label">Secret Token (tùy chọn — trùng với SECRET_TOKEN trong script)</label>
+                  <input type="password" id="cfg-gs-token" placeholder="Để trống nếu không đặt token" />
+                </div>
+                <details class="setup-guide">
+                  <summary>Xem hướng dẫn kết nối Google Sheets (2 phút)</summary>
+                  <ol>
+                    <li>Tạo Google Sheet mới tại <strong>sheets.new</strong>.</li>
+                    <li>Chọn menu <strong>Tiện ích mở rộng → Apps Script</strong>, dán mã vừa copy và nhấn Lưu.</li>
+                    <li>Nhấn <strong>Triển khai (Deploy) → Tùy chọn triển khai mới → Ứng dụng web</strong>, chọn quyền <em>Anyone (Bất kỳ ai)</em> rồi Deploy.</li>
+                    <li>Copy đường link Web App URL dán vào ô phía trên và nhấn Lưu + Kiểm tra kết nối.</li>
+                  </ol>
+                </details>
+              </div>
+
+              <!-- Supabase Panel -->
+              <div id="storage-panel-supabase" class="settings-subbox hidden">
+                <div class="subbox-title">
+                  <strong>Cấu hình Supabase (Cloud DB)</strong>
+                  <button id="btn-copy-sql" class="btn btn-ghost btn-xs" type="button">📋 Copy SQL tạo bảng</button>
+                </div>
+                <div class="form-group">
+                  <label class="field-label">Supabase Project URL</label>
+                  <input type="url" id="cfg-sb-url" placeholder="https://xxxxx.supabase.co" />
+                </div>
+                <div class="form-group">
+                  <label class="field-label">Supabase Anon Key <span id="sb-key-status" class="pill muted"></span></label>
+                  <input type="password" id="cfg-sb-key" placeholder="eyJ... (để trống nếu giữ nguyên key cũ)" />
+                </div>
+                <details class="setup-guide">
+                  <summary>Xem hướng dẫn kết nối Supabase (2 phút)</summary>
+                  <ol>
+                    <li>Tạo dự án miễn phí tại <strong>supabase.com</strong>.</li>
+                    <li>Mở <strong>SQL Editor → New query</strong>, dán đoạn SQL vừa copy và bấm <strong>Run</strong>.</li>
+                    <li>Vào <strong>Project Settings → API</strong> để copy Project URL & anon public key dán vào trên.</li>
+                  </ol>
+                </details>
+              </div>
+
+              <div class="settings-actions">
+                <button id="btn-save-storage-cfg" class="btn btn-primary" type="button">💾 Lưu cấu hình lưu trữ</button>
+                <button id="btn-test-storage" class="btn btn-ghost btn-sm" type="button">🔌 Kiểm tra kết nối</button>
+                <button id="btn-sync-cloud" class="btn btn-ghost btn-sm" type="button">⬆️ Đẩy dữ liệu Local lên Cloud</button>
+              </div>
+            </div>
+
+            <!-- General Preferences & Demo Data -->
+            <div class="card">
+              <div class="card-header">
+                <h3>🎛️ Tùy chọn chung & Dữ liệu mẫu</h3>
+              </div>
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label class="field-label">Ngưỡng cảnh báo ngân sách (%)</label>
+                  <input type="number" id="cfg-warn-pct" min="50" max="100" value="80" />
+                </div>
+                <div class="form-group">
+                  <label class="field-label">Tự động lưu sau khi AI phân tích</label>
+                  <label class="toggle-inline mt-8">
+                    <input type="checkbox" id="cfg-auto-save" />
+                    <span>Bỏ qua bước xác nhận, lưu thẳng vào sổ</span>
+                  </label>
+                </div>
+              </div>
+              <div class="settings-actions">
+                <button id="btn-save-general-cfg" class="btn btn-primary" type="button">💾 Lưu tùy chọn</button>
+                <button id="btn-seed-demo" class="btn btn-ghost btn-sm" type="button">🧪 Nạp dữ liệu mẫu cho tháng đang chọn</button>
+              </div>
+            </div>
+
+            <!-- PIN Lock Security -->
+            <div class="card">
+              <div class="card-header">
+                <h3>🔒 Bảo mật khóa mã PIN</h3>
+                <span id="pin-status-pill" class="pill muted">Đang tắt</span>
+              </div>
+              <p class="muted text-sm" id="pin-help-text">
+                Đặt mã PIN từ 4 đến 8 chữ số để bảo vệ dữ liệu tài chính khi đưa lên Cloud hoặc dùng trên điện thoại.
+              </p>
+
+              <div id="pin-env-notice" class="banner banner-info hidden" style="margin-top:10px;margin-bottom:0">
+                <div class="banner-body">
+                  <strong>Mã PIN đang được quản lý bởi biến môi trường <code>FINAI_PIN</code></strong>
+                  <span>Để đổi hoặc tắt mã PIN trên Cloud (Render / Railway), hãy cập nhật biến <code>FINAI_PIN</code> trong phần Environment Variables của dịch vụ.</span>
+                </div>
+              </div>
+
+              <form id="pin-settings-form" class="pin-settings-form">
+                <div class="form-row-2">
+                  <div class="form-group" id="pin-current-group">
+                    <label class="field-label">Mã PIN hiện tại</label>
+                    <input type="password" id="cfg-pin-current" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="Nhập PIN hiện tại" autocomplete="off" />
+                  </div>
+                  <div class="form-group">
+                    <label class="field-label">Mã PIN mới (4–8 chữ số)</label>
+                    <input type="password" id="cfg-pin-new" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="VD: 123456" autocomplete="off" />
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label class="field-label">Nhập lại mã PIN mới</label>
+                  <input type="password" id="cfg-pin-confirm" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="Nhập lại để xác nhận" autocomplete="off" />
+                </div>
+                <div class="settings-actions">
+                  <button type="submit" id="btn-save-pin" class="btn btn-primary">🔐 Bật / Đổi mã PIN</button>
+                  <button type="button" id="btn-disable-pin" class="btn btn-danger btn-sm hidden">Tắt khóa PIN</button>
+                  <button type="button" id="btn-lock-now-settings" class="btn btn-ghost btn-sm hidden">🔒 Khóa ngay</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="bottom-nav">
+      <button class="bottom-item active" data-view="dashboard"><span>📊</span><small>Tổng quan</small></button>
+      <button class="bottom-item" data-view="ai-input"><span>✨</span><small>Nhập AI</small></button>
+      <button class="bottom-item" data-view="transactions"><span>🧾</span><small>Giao dịch</small></button>
+      <button class="bottom-item" data-view="budgets"><span>🎯</span><small>Ngân sách</small></button>
+      <button class="bottom-item" data-view="settings"><span>⚙️</span><small>Cài đặt</small></button>
+    </nav>
+  </div>
+
+  <!-- Manual / Edit Transaction Modal -->
+  <div id="tx-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog card">
+      <div class="card-header">
+        <h3 id="tx-modal-title">Thêm giao dịch</h3>
+        <button id="tx-modal-close" class="icon-btn" type="button">✕</button>
+      </div>
+      <form id="tx-modal-form" class="modal-form">
+        <input type="hidden" id="m-id" />
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label">Loại giao dịch</label>
+            <select id="m-type">
+              <option value="expense">Chi tiêu</option>
+              <option value="income">Thu nhập</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="field-label">Ngày</label>
+            <input type="date" id="m-date" required />
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label">Danh mục</label>
+            <select id="m-category" required></select>
+          </div>
+          <div class="form-group">
+            <label class="field-label">Số tiền (VNĐ)</label>
+            <input type="number" id="m-amount" min="0" step="any" required />
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="field-label">Mô tả</label>
+          <input type="text" id="m-description" placeholder="VD: Ăn trưa cơm tấm" required />
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label">Cửa hàng / Đối tác</label>
+            <input type="text" id="m-merchant" placeholder="Tùy chọn" />
+          </div>
+          <div class="form-group">
+            <label class="field-label">Ghi chú</label>
+            <input type="text" id="m-note" placeholder="Tùy chọn" />
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="tx-modal-cancel" class="btn btn-ghost">Hủy</button>
+          <button type="submit" class="btn btn-primary">💾 Lưu giao dịch</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- PIN Lock Screen Overlay -->
+  <div id="pin-lock-screen" class="pin-overlay hidden" role="dialog" aria-modal="true" aria-label="Mở khóa mã PIN">
+    <div class="pin-card">
+      <div class="brand-logo pin-logo">₫</div>
+      <h2 class="pin-title">FinAI đang khóa</h2>
+      <p class="muted text-sm pin-subtitle">Nhập mã PIN (4–8 số) để mở khóa dữ liệu tài chính</p>
+
+      <div id="pin-dots" class="pin-dots" aria-live="polite"></div>
+      <div id="pin-error" class="pin-error hidden"></div>
+
+      <div class="pin-keypad">
+        <button type="button" class="pin-key" data-digit="1">1</button>
+        <button type="button" class="pin-key" data-digit="2">2</button>
+        <button type="button" class="pin-key" data-digit="3">3</button>
+        <button type="button" class="pin-key" data-digit="4">4</button>
+        <button type="button" class="pin-key" data-digit="5">5</button>
+        <button type="button" class="pin-key" data-digit="6">6</button>
+        <button type="button" class="pin-key" data-digit="7">7</button>
+        <button type="button" class="pin-key" data-digit="8">8</button>
+        <button type="button" class="pin-key" data-digit="9">9</button>
+        <button type="button" class="pin-key fn" id="pin-key-clear">Xóa</button>
+        <button type="button" class="pin-key" data-digit="0">0</button>
+        <button type="button" class="pin-key fn" id="pin-key-back">⌫</button>
+      </div>
+
+      <button type="button" id="btn-pin-unlock" class="btn btn-primary pin-submit" disabled>🔓 Mở khóa</button>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

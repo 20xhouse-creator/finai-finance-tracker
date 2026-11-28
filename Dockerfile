@@ -1,0 +1,12 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+COPY . /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    FINAI_HOST=0.0.0.0 \
+    PORT=8787
+
+EXPOSE 8787
+CMD ["python", "server.py"]
