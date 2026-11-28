@@ -34,8 +34,12 @@ const state = {
     unlocked: true,
     pinBuffer: "",
     bootstrapped: false,
+    hiddenAt: 0,
   },
 };
+
+const AUTO_LOCK_HIDDEN_MS = 60 * 1000; // Auto-lock if app is backgrounded/screen off for >= 60s
+const TAB_UNLOCK_KEY = "finai_tab_unlocked";
 
 const VIEW_TITLES = {
   dashboard: "Tổng quan tài chính",
@@ -287,6 +291,7 @@ async function submitPinUnlock() {
       method: "POST",
       body: { pin: state.auth.pinBuffer },
     });
+    sessionStorage.setItem(TAB_UNLOCK_KEY, "1");
     hidePinLockScreen();
     toast("Đã mở khóa FinAI!", "success");
     if (!state.auth.bootstrapped) {
@@ -309,6 +314,7 @@ async function submitPinUnlock() {
 }
 
 async function lockAppNow() {
+  sessionStorage.removeItem(TAB_UNLOCK_KEY);
   try {
     await api("/api/auth/logout", { method: "POST" });
   } catch {
@@ -1443,6 +1449,7 @@ function bindEvents() {
         method: "POST",
         body: { action: "set", current_pin, new_pin },
       });
+      sessionStorage.setItem(TAB_UNLOCK_KEY, "1");
       state.config = res.config;
       $("#cfg-pin-current").value = "";
       $("#cfg-pin-new").value = "";
@@ -1485,6 +1492,16 @@ async function bootstrapAndLoad() {
   await loadDashboard();
 }
 
+document.addEventListener("visibilitychange", () => {
+  if (!state.auth.pinEnabled || !state.auth.unlocked) return;
+  if (document.hidden) {
+    state.auth.hiddenAt = Date.now();
+  } else if (state.auth.hiddenAt && Date.now() - state.auth.hiddenAt >= AUTO_LOCK_HIDDEN_MS) {
+    state.auth.hiddenAt = 0;
+    lockAppNow();
+  }
+});
+
 document.addEventListener("DOMContentLoaded", async () => {
   initTheme();
   bindEvents();
@@ -1495,7 +1512,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     state.auth.unlocked = Boolean(authStatus.unlocked);
     $("#btn-lock-app").classList.toggle("hidden", !state.auth.pinEnabled);
 
-    if (state.auth.pinEnabled && !state.auth.unlocked) {
+    // Require PIN whenever opening a fresh app/tab session even if browser kept a cookie
+    const unlockedThisTab = sessionStorage.getItem(TAB_UNLOCK_KEY) === "1";
+    if (state.auth.pinEnabled && (!state.auth.unlocked || !unlockedThisTab)) {
+      if (state.auth.unlocked && !unlockedThisTab) {
+        await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+      }
       showPinLockScreen();
       return;
     }

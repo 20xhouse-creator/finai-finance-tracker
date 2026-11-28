@@ -297,14 +297,17 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
     def _is_https_request(self) -> bool:
         return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
 
-    def _build_session_cookie(self, token: str, max_age: int = SESSION_TTL_SECONDS) -> str:
+    def _build_session_cookie(self, token: str, clear: bool = False) -> str:
         parts = [
             f"{SESSION_COOKIE_NAME}={token}",
             "Path=/",
             "HttpOnly",
             "SameSite=Lax",
-            f"Max-Age={max_age}",
         ]
+        if clear:
+            parts.append("Max-Age=0")
+        # Intentionally omit Max-Age when setting cookie so browsers/PWAs treat it
+        # as an ephemeral session cookie that expires when the app is closed.
         if self._is_https_request():
             parts.append("Secure")
         return "; ".join(parts)
@@ -524,7 +527,7 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     HTTPStatus.OK,
                     {"ok": True, "unlocked": False},
-                    extra_headers={"Set-Cookie": self._build_session_cookie("", max_age=0)},
+                    extra_headers={"Set-Cookie": self._build_session_cookie("", clear=True)},
                 )
                 return
 

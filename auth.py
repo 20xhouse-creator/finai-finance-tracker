@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 SESSION_COOKIE_NAME = "finai_session"
-SESSION_TTL_SECONDS = 7 * 24 * 3600  # 7 days
+SESSION_TTL_SECONDS = 30 * 60  # 30 minutes max token lifetime
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_SECONDS = 60
 
