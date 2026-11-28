@@ -607,17 +607,17 @@
               </div>
             </div>
 
-            <!-- PIN Lock Security -->
+            <!-- PIN & Biometric Lock Security -->
             <div class="card">
               <div class="card-header">
-                <h3>🔒 Bảo mật khóa mã PIN</h3>
+                <h3>🔒 Bảo mật mã PIN & Vân tay / Face ID</h3>
                 <span id="pin-status-pill" class="pill muted">Đang tắt</span>
               </div>
               <p class="muted text-sm" id="pin-help-text">
-                Đặt mã PIN từ 4 đến 8 chữ số để bảo vệ dữ liệu tài chính khi đưa lên Cloud hoặc dùng trên điện thoại.
+                Đặt mã PIN (4–8 số) để bảo vệ dữ liệu tài chính. Sau khi bật PIN, bạn có thể đăng ký thêm mở khóa nhanh bằng Vân tay / Face ID trên điện thoại.
               </p>
 
-              <div id="pin-env-notice" class="banner banner-info hidden" style="margin-top:10px;margin-bottom:0">
+              <div id="pin-env-notice" class="banner banner-info hidden" style="margin-top:10px;margin-bottom:12px">
                 <div class="banner-body">
                   <strong>Mã PIN đang được quản lý bởi biến môi trường <code>FINAI_PIN</code></strong>
                   <span>Để đổi hoặc tắt mã PIN trên Cloud (Render / Railway), hãy cập nhật biến <code>FINAI_PIN</code> trong phần Environment Variables của dịch vụ.</span>
@@ -645,6 +645,21 @@
                   <button type="button" id="btn-lock-now-settings" class="btn btn-ghost btn-sm hidden">🔒 Khóa ngay</button>
                 </div>
               </form>
+
+              <!-- Fingerprint / Face ID Box -->
+              <div class="settings-subbox" style="margin-top:16px;margin-bottom:0">
+                <div class="subbox-title">
+                  <strong>👆 Mở khóa bằng Vân tay / Face ID (Thiết bị này)</strong>
+                  <span id="bio-status-pill" class="pill muted">Chưa bật</span>
+                </div>
+                <p id="bio-help-text" class="muted text-xs" style="margin:0 0 12px">
+                  Đăng ký vân tay / Face ID (hoặc Windows Hello) để mở khóa nhanh 1 chạm trên điện thoại này. Mã PIN vẫn luôn dùng làm phương án dự phòng.
+                </p>
+                <div class="settings-actions">
+                  <button type="button" id="btn-register-bio" class="btn btn-primary btn-sm">👆 Đăng ký Vân tay / Face ID</button>
+                  <button type="button" id="btn-remove-bio" class="btn btn-danger btn-sm hidden">🗑️ Hủy vân tay trên máy này</button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -725,6 +740,10 @@
 
       <div id="pin-dots" class="pin-dots" aria-live="polite"></div>
       <div id="pin-error" class="pin-error hidden"></div>
+
+      <button type="button" id="btn-bio-unlock" class="btn btn-bio hidden">
+        <span>👆</span><span>Mở khóa bằng Vân tay / Face ID</span>
+      </button>
 
       <div class="pin-keypad">
         <button type="button" class="pin-key" data-digit="1">1</button>

@@ -20,6 +20,7 @@ from ai_service import AIError, parse_expense_with_ai, test_ai_connection
 from auth import (
     SESSION_COOKIE_NAME,
     SESSION_TTL_SECONDS,
+    b64url_encode,
     check_rate_limit,
     clear_failed_attempts,
     create_session_token,
@@ -27,10 +28,14 @@ from auth import (
     hash_pin,
     is_pin_enabled,
     is_pin_env_managed,
+    issue_webauthn_challenge,
     record_failed_attempt,
     validate_pin_format,
+    verify_biometric_cert,
     verify_pin_against_config,
     verify_session_token,
+    verify_webauthn_assertion,
+    verify_webauthn_registration,
 )
 from config import (
     BASE_DIR,
@@ -297,6 +302,13 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
     def _is_https_request(self) -> bool:
         return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
 
+    def _request_origin_and_rpid(self) -> tuple[str, str]:
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "localhost").split(",")[0].strip()
+        scheme = "https" if self._is_https_request() else "http"
+        origin = f"{scheme}://{host}"
+        rp_id = host.split(":", 1)[0].lower()
+        return origin, rp_id
+
     def _build_session_cookie(self, token: str, clear: bool = False) -> str:
         parts = [
             f"{SESSION_COOKIE_NAME}={token}",
@@ -531,7 +543,109 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/auth/webauthn/login-options":
+                if not is_pin_enabled(cfg):
+                    self._send_json(HTTPStatus.OK, {"ok": True, "unlocked": True})
+                    return
+                cert = str(body.get("cert") or "")
+                rec = verify_biometric_cert(cfg, cert)
+                _, rp_id = self._request_origin_and_rpid()
+                if rec.get("rp_id") != rp_id:
+                    raise ValueError("Chứng chỉ vân tay không thuộc tên miền hiện tại.")
+                challenge = issue_webauthn_challenge("login", rp_id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "challenge": challenge,
+                        "rp_id": rp_id,
+                        "credential_id": rec["credential_id"],
+                    },
+                )
+                return
+
+            if path == "/api/auth/webauthn/login-verify":
+                if not is_pin_enabled(cfg):
+                    self._send_json(HTTPStatus.OK, {"ok": True, "unlocked": True})
+                    return
+                ip = self._client_ip()
+                allowed, retry_after = check_rate_limit(ip)
+                if not allowed:
+                    self._send_json(
+                        HTTPStatus.TOO_MANY_REQUESTS,
+                        {
+                            "error": f"Thử sai quá nhiều lần. Vui lòng thử lại sau {retry_after} giây.",
+                            "retry_after": retry_after,
+                        },
+                    )
+                    return
+                origin, rp_id = self._request_origin_and_rpid()
+                try:
+                    verify_webauthn_assertion(
+                        config=cfg,
+                        rp_id=rp_id,
+                        expected_origin=origin,
+                        cert_token=str(body.get("cert") or ""),
+                        credential_id=str(body.get("credential_id") or ""),
+                        client_data_b64=str(body.get("client_data") or ""),
+                        auth_data_b64=str(body.get("auth_data") or ""),
+                        signature_b64=str(body.get("signature") or ""),
+                    )
+                except ValueError as e:
+                    record_failed_attempt(ip)
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": str(e), "locked": True})
+                    return
+                clear_failed_attempts(ip)
+                token = create_session_token(cfg)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "unlocked": True},
+                    extra_headers={"Set-Cookie": self._build_session_cookie(token)},
+                )
+                return
+
             if not self._require_unlocked(cfg):
+                return
+
+            if path == "/api/auth/webauthn/register-options":
+                if not is_pin_enabled(cfg):
+                    raise ValueError("Hãy bật khóa mã PIN trước khi đăng ký mở khóa bằng Vân tay / Face ID.")
+                _, rp_id = self._request_origin_and_rpid()
+                challenge = issue_webauthn_challenge("register", rp_id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "challenge": challenge,
+                        "rp_id": rp_id,
+                        "rp_name": "FinAI",
+                        "user_id": b64url_encode(b"finai-owner-01"),
+                        "user_name": "FinAI Owner",
+                    },
+                )
+                return
+
+            if path == "/api/auth/webauthn/register-verify":
+                if not is_pin_enabled(cfg):
+                    raise ValueError("Hãy bật khóa mã PIN trước khi đăng ký vân tay.")
+                origin, rp_id = self._request_origin_and_rpid()
+                res = verify_webauthn_registration(
+                    config=cfg,
+                    rp_id=rp_id,
+                    expected_origin=origin,
+                    credential_id=str(body.get("credential_id") or ""),
+                    client_data_b64=str(body.get("client_data") or ""),
+                    public_key_spki_b64=str(body.get("public_key_spki") or ""),
+                    device_label=str(body.get("device_label") or ""),
+                )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "message": "Đã bật mở khóa bằng Vân tay / Face ID cho thiết bị này!",
+                        **res,
+                    },
+                )
                 return
 
             if path == "/api/auth/pin":

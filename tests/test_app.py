@@ -319,6 +319,111 @@ class TestHTTPServerIntegration(unittest.TestCase):
             if old_env_pin is not None:
                 os.environ["FINAI_PIN"] = old_env_pin
 
+    def test_webauthn_biometric_register_and_unlock(self) -> None:
+        import hashlib
+        import struct
+
+        auth_mod.reset_rate_limits()
+        old_env_pin = os.environ.pop("FINAI_PIN", None)
+        try:
+            # 1. Enable PIN first
+            status, _, headers = self._req("POST", "/api/auth/pin", {"action": "set", "new_pin": "135790"})
+            self.assertEqual(status, 200)
+            session_cookie = headers.get("Set-Cookie", "").split(";")[0]
+
+            # 2. Build a real NIST P-256 keypair for testing
+            priv_d = 0x123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF
+            pub_pt = auth_mod._p256_mul(priv_d, (auth_mod._P256_GX, auth_mod._P256_GY))
+            assert pub_pt is not None
+            pub_x, pub_y = pub_pt
+            # Minimal DER SPKI ending with 0x04 || x(32) || y(32)
+            spki_bytes = bytes(26) + b"\x04" + pub_x.to_bytes(32, "big") + pub_y.to_bytes(32, "big")
+            cred_id = auth_mod.b64url_encode(b"test-phone-cred-01")
+
+            def der_int(v: int) -> bytes:
+                b = v.to_bytes((v.bit_length() + 7) // 8 or 1, "big")
+                if b[0] & 0x80:
+                    b = b"\x00" + b
+                return b"\x02" + bytes([len(b)]) + b
+
+            def ecdsa_sign(msg: bytes) -> bytes:
+                k = 0x2468ACE013579BDF2468ACE013579BDF2468ACE013579BDF2468ACE013579BDF
+                r_pt = auth_mod._p256_mul(k, (auth_mod._P256_GX, auth_mod._P256_GY))
+                assert r_pt is not None
+                r = r_pt[0] % auth_mod._P256_N
+                z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+                s = (pow(k, -1, auth_mod._P256_N) * (z + r * priv_d)) % auth_mod._P256_N
+                body = der_int(r) + der_int(s)
+                return b"\x30" + bytes([len(body)]) + body
+
+            # 3. Register biometric credential
+            status, raw, _ = self._req("POST", "/api/auth/webauthn/register-options", {}, cookie=session_cookie)
+            self.assertEqual(status, 200)
+            reg_opts = json.loads(raw)
+            origin = f"http://127.0.0.1:{self.port}"
+            reg_client_data = json.dumps(
+                {"type": "webauthn.create", "challenge": reg_opts["challenge"], "origin": origin}
+            ).encode("utf-8")
+
+            status, raw, _ = self._req(
+                "POST",
+                "/api/auth/webauthn/register-verify",
+                {
+                    "credential_id": cred_id,
+                    "client_data": auth_mod.b64url_encode(reg_client_data),
+                    "public_key_spki": auth_mod.b64url_encode(spki_bytes),
+                    "device_label": "iPhone Test",
+                },
+                cookie=session_cookie,
+            )
+            self.assertEqual(status, 200)
+            cert = json.loads(raw)["cert"]
+
+            # 4. Request biometric login challenge while locked (no cookie)
+            status, raw, _ = self._req("POST", "/api/auth/webauthn/login-options", {"cert": cert})
+            self.assertEqual(status, 200)
+            login_opts = json.loads(raw)
+
+            login_client_data = json.dumps(
+                {"type": "webauthn.get", "challenge": login_opts["challenge"], "origin": origin}
+            ).encode("utf-8")
+            rp_hash = hashlib.sha256(login_opts["rp_id"].encode("utf-8")).digest()
+            auth_data = rp_hash + bytes([0x05]) + struct.pack(">I", 1)  # UP=1, UV=1
+            sig_der = ecdsa_sign(auth_data + hashlib.sha256(login_client_data).digest())
+
+            # 5. Verify valid biometric signature unlocks & issues cookie
+            status, raw, headers = self._req(
+                "POST",
+                "/api/auth/webauthn/login-verify",
+                {
+                    "cert": cert,
+                    "credential_id": cred_id,
+                    "client_data": auth_mod.b64url_encode(login_client_data),
+                    "auth_data": auth_mod.b64url_encode(auth_data),
+                    "signature": auth_mod.b64url_encode(sig_der),
+                },
+            )
+            self.assertEqual(status, 200)
+            bio_cookie = headers.get("Set-Cookie", "").split(";")[0]
+            self.assertIn("finai_session=", bio_cookie)
+
+            status, _, _ = self._req("GET", "/api/transactions", cookie=bio_cookie)
+            self.assertEqual(status, 200)
+
+            # 6. Changing PIN automatically invalidates old biometric cert
+            status, _, _ = self._req(
+                "POST",
+                "/api/auth/pin",
+                {"action": "set", "current_pin": "135790", "new_pin": "246810"},
+                cookie=bio_cookie,
+            )
+            self.assertEqual(status, 200)
+            status, _, _ = self._req("POST", "/api/auth/webauthn/login-options", {"cert": cert})
+            self.assertEqual(status, 400)
+        finally:
+            if old_env_pin is not None:
+                os.environ["FINAI_PIN"] = old_env_pin
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

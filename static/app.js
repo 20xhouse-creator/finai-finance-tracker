@@ -40,6 +40,7 @@ const state = {
 
 const AUTO_LOCK_HIDDEN_MS = 60 * 1000; // Auto-lock if app is backgrounded/screen off for >= 60s
 const TAB_UNLOCK_KEY = "finai_tab_unlocked";
+const BIO_STORAGE_KEY = "finai_biometric_cred";
 
 const VIEW_TITLES = {
   dashboard: "Tổng quan tài chính",
@@ -255,6 +256,8 @@ function showPinLockScreen(errorMsg = "") {
   } else {
     errEl.classList.add("hidden");
   }
+  const hasBio = Boolean(getSavedBiometric() && window.PublicKeyCredential);
+  $("#btn-bio-unlock").classList.toggle("hidden", !hasBio);
   $("#pin-lock-screen").classList.remove("hidden");
 }
 
@@ -339,6 +342,225 @@ function renderPinSettingsSection() {
   $("#btn-disable-pin").classList.toggle("hidden", !enabled || envManaged);
   $("#btn-lock-now-settings").classList.toggle("hidden", !enabled);
   $("#btn-save-pin").textContent = enabled ? "🔐 Đổi mã PIN" : "🔐 Bật khóa mã PIN";
+  renderBiometricSettingsSection();
+}
+
+/* ==================== WEBAUTHN (FINGERPRINT / FACE ID) ==================== */
+
+function bufToB64Url(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64UrlToBuf(str) {
+  const pad = "=".repeat((4 - (str.length % 4)) % 4);
+  const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+function getSavedBiometric() {
+  try {
+    const raw = localStorage.getItem(BIO_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.cert && parsed.credential_id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function renderBiometricSettingsSection() {
+  const pill = $("#bio-status-pill");
+  const help = $("#bio-help-text");
+  const regBtn = $("#btn-register-bio");
+  const remBtn = $("#btn-remove-bio");
+  const pinEnabled = Boolean(state.config?.pin_enabled);
+
+  if (!window.PublicKeyCredential || !window.isSecureContext) {
+    pill.textContent = "Cần HTTPS";
+    pill.className = "pill muted";
+    help.textContent = "Mở khóa bằng Vân tay / Face ID yêu cầu chạy trên HTTPS (như link onrender.com) hoặc localhost.";
+    regBtn.disabled = true;
+    remBtn.classList.add("hidden");
+    return;
+  }
+
+  let platformAvail = true;
+  try {
+    if (PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable) {
+      platformAvail = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    }
+  } catch {
+    platformAvail = true;
+  }
+
+  if (!platformAvail) {
+    pill.textContent = "Thiết bị không hỗ trợ";
+    pill.className = "pill muted";
+    help.textContent = "Thiết bị hoặc trình duyệt hiện tại chưa bật Vân tay / Face ID / Windows Hello.";
+    regBtn.disabled = true;
+    remBtn.classList.add("hidden");
+    return;
+  }
+
+  const saved = getSavedBiometric();
+  if (!pinEnabled) {
+    pill.textContent = "Cần bật mã PIN trước";
+    pill.className = "pill muted";
+    regBtn.disabled = true;
+    remBtn.classList.add("hidden");
+    return;
+  }
+
+  regBtn.disabled = false;
+  if (saved) {
+    pill.textContent = "Đã bật trên máy này";
+    pill.className = "pill ok";
+    help.textContent = "Đã kích hoạt Vân tay / Face ID cho thiết bị này. Khi khóa hoặc mở lại app, chỉ cần chạm nút Vân tay để mở ngay!";
+    regBtn.textContent = "🔄 Đăng ký lại Vân tay / Face ID";
+    remBtn.classList.remove("hidden");
+  } else {
+    pill.textContent = "Chưa bật";
+    pill.className = "pill muted";
+    help.textContent = "Đăng ký vân tay / Face ID (hoặc Windows Hello) để mở khóa nhanh 1 chạm trên điện thoại này. Mã PIN vẫn luôn dùng làm phương án dự phòng.";
+    regBtn.textContent = "👆 Đăng ký Vân tay / Face ID";
+    remBtn.classList.add("hidden");
+  }
+}
+
+async function registerBiometricOnThisDevice() {
+  if (!window.PublicKeyCredential) {
+    return toast("Trình duyệt không hỗ trợ WebAuthn / Vân tay.", "error");
+  }
+  const btn = $("#btn-register-bio");
+  btn.disabled = true;
+  try {
+    const opts = await api("/api/auth/webauthn/register-options", { method: "POST", body: {} });
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: b64UrlToBuf(opts.challenge),
+        rp: { name: opts.rp_name || "FinAI", id: opts.rp_id },
+        user: {
+          id: b64UrlToBuf(opts.user_id),
+          name: opts.user_name || "FinAI Owner",
+          displayName: "FinAI Tài chính",
+        },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }], // ES256 (P-256)
+        authenticatorSelection: {
+          authenticatorAttachment: "platform",
+          userVerification: "required",
+          residentKey: "preferred",
+        },
+        timeout: 60000,
+        attestation: "none",
+      },
+    });
+
+    if (!cred || !cred.response || !cred.response.getPublicKey) {
+      throw new Error("Trình duyệt không trả về khóa công khai (hãy cập nhật Chrome/Safari mới nhất).");
+    }
+    const spki = cred.response.getPublicKey();
+    if (!spki) {
+      throw new Error("Không trích xuất được khóa công khai P-256 từ thiết bị.");
+    }
+
+    const verified = await api("/api/auth/webauthn/register-verify", {
+      method: "POST",
+      body: {
+        credential_id: bufToB64Url(cred.rawId),
+        client_data: bufToB64Url(cred.response.clientDataJSON),
+        public_key_spki: bufToB64Url(spki),
+        device_label: navigator.platform || "Mobile Device",
+      },
+    });
+
+    localStorage.setItem(
+      BIO_STORAGE_KEY,
+      JSON.stringify({
+        credential_id: verified.credential_id,
+        cert: verified.cert,
+        label: verified.label,
+      })
+    );
+    toast(verified.message || "Đã bật mở khóa bằng Vân tay / Face ID!", "success");
+    await renderBiometricSettingsSection();
+  } catch (err) {
+    const msg =
+      err?.name === "NotAllowedError"
+        ? "Bạn đã hủy xác thực vân tay / Face ID."
+        : err?.message || "Không thể đăng ký vân tay.";
+    toast(msg, "error", 5000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function unlockWithBiometric() {
+  const saved = getSavedBiometric();
+  if (!saved || !window.PublicKeyCredential) {
+    return toast("Thiết bị này chưa đăng ký vân tay. Hãy nhập mã PIN.", "warning");
+  }
+  const btn = $("#btn-bio-unlock");
+  btn.disabled = true;
+  $("#pin-error").classList.add("hidden");
+  try {
+    const opts = await api("/api/auth/webauthn/login-options", {
+      method: "POST",
+      body: { cert: saved.cert },
+    });
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: b64UrlToBuf(opts.challenge),
+        rpId: opts.rp_id,
+        allowCredentials: [
+          {
+            type: "public-key",
+            id: b64UrlToBuf(opts.credential_id),
+            transports: ["internal"],
+          },
+        ],
+        userVerification: "required",
+        timeout: 60000,
+      },
+    });
+
+    if (!assertion || !assertion.response) {
+      throw new Error("Không nhận được phản hồi xác thực vân tay.");
+    }
+
+    await api("/api/auth/webauthn/login-verify", {
+      method: "POST",
+      body: {
+        cert: saved.cert,
+        credential_id: bufToB64Url(assertion.rawId),
+        client_data: bufToB64Url(assertion.response.clientDataJSON),
+        auth_data: bufToB64Url(assertion.response.authenticatorData),
+        signature: bufToB64Url(assertion.response.signature),
+      },
+    });
+
+    sessionStorage.setItem(TAB_UNLOCK_KEY, "1");
+    hidePinLockScreen();
+    toast("Đã mở khóa bằng Vân tay / Face ID!", "success");
+    if (!state.auth.bootstrapped) {
+      await bootstrapAndLoad();
+    } else {
+      await refreshCurrentView();
+    }
+  } catch (err) {
+    const msg =
+      err?.name === "NotAllowedError"
+        ? "Đã hủy quét vân tay. Bạn có thể chạm lại hoặc nhập mã PIN."
+        : err?.message || "Không thể mở khóa bằng vân tay.";
+    $("#pin-error").textContent = msg;
+    $("#pin-error").classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /* ==================== DASHBOARD & BUDGETS ==================== */
@@ -1406,9 +1628,16 @@ function bindEvents() {
     copyCode(state.integrations.supabase_schema, "mã SQL Supabase")
   );
 
-  // PIN Lock & Settings events
+  // PIN Lock & Biometric Settings events
   $("#btn-lock-app").addEventListener("click", lockAppNow);
   $("#btn-lock-now-settings").addEventListener("click", lockAppNow);
+  $("#btn-bio-unlock").addEventListener("click", unlockWithBiometric);
+  $("#btn-register-bio").addEventListener("click", registerBiometricOnThisDevice);
+  $("#btn-remove-bio").addEventListener("click", () => {
+    localStorage.removeItem(BIO_STORAGE_KEY);
+    toast("Đã hủy đăng ký Vân tay / Face ID trên thiết bị này.", "success");
+    renderBiometricSettingsSection();
+  });
   $$(".pin-key[data-digit]").forEach((btn) =>
     btn.addEventListener("click", () => appendPinDigit(btn.dataset.digit))
   );
