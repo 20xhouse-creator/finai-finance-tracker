@@ -1,15 +1,42 @@
 /* FinAI — Frontend SPA Controller */
 
+function getLocalDate() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function getLocalMonth() {
+  return getLocalDate().slice(0, 7);
+}
+
+function parseVndInput(raw) {
+  let s = String(raw || "").trim().toLowerCase();
+  if (!s) return 0;
+  s = s.replace(/\s+/g, "").replace(/đ|vnd|vnđ/g, "");
+  // Handle Vietnamese shortcuts: "3tr5" -> 3500000, "3.5tr" -> 3500000, "500k" -> 500000
+  let m = s.match(/^(\d+)(?:tr|triệu|trieu|củ|cu)(\d+)$/);
+  if (m) return Number(m[1]) * 1_000_000 + Number(m[2].padEnd(6, "0").slice(0, 6));
+  m = s.match(/^(\d+(?:[.,]\d+)?)(?:tr|triệu|trieu|củ|cu)$/);
+  if (m) return Math.round(Number(m[1].replace(",", ".")) * 1_000_000);
+  m = s.match(/^(\d+(?:[.,]\d+)?)(?:k|ngàn|ngan|nghìn|nghin)$/);
+  if (m) return Math.round(Number(m[1].replace(",", ".")) * 1_000);
+  // Strip thousand separators (3.000.000 or 3,000,000)
+  const digits = s.replace(/[.,_]/g, "");
+  const n = Number(digits);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 const state = {
   view: "dashboard",
-  month: new Date().toISOString().slice(0, 7),
+  month: getLocalMonth(),
   trendMode: "daily",
   config: null,
   categories: [],
   dashboard: null,
   transactions: [],
-  integrations: { google_apps_script: "", supabase_schema: "" },
+  integrations: { google_apps_script: "", supabase_schema: "", loaded: false },
   aiDrafts: [],
+  lastSavedAi: [],
   voice: {
     recording: false,
     mediaRecorder: null,
@@ -129,7 +156,10 @@ function setView(viewName) {
   if (viewName === "dashboard") loadDashboard();
   if (viewName === "transactions") loadTransactions();
   if (viewName === "budgets") loadDashboard();
-  if (viewName === "settings") renderSettingsForm();
+  if (viewName === "settings") {
+    renderSettingsForm();
+    ensureIntegrationsLoaded();
+  }
 }
 
 function shiftMonth(delta) {
@@ -164,19 +194,29 @@ function toggleTheme() {
 
 /* ==================== CONFIG & STATUS ==================== */
 
+async function ensureIntegrationsLoaded() {
+  if (state.integrations.loaded) return;
+  try {
+    const intRes = await api("/api/integrations");
+    state.integrations = { ...intRes, loaded: true };
+  } catch {
+    // ignore until user clicks copy
+  }
+}
+
 async function loadBootstrap() {
-  const [cfgRes, catRes, intRes] = await Promise.all([
-    api("/api/config"),
-    api("/api/categories"),
-    api("/api/integrations"),
-  ]);
-  state.config = cfgRes.config;
-  state.categories = catRes.categories;
-  state.integrations = intRes;
+  const res = await api(`/api/bootstrap?month=${encodeURIComponent(state.month)}`);
+  state.config = res.config;
+  state.categories = res.categories;
+  state.dashboard = res.dashboard;
 
   populateCategorySelects();
   updateStatusBadges();
   renderSettingsForm();
+  if (res.dashboard) {
+    renderDashboard(res.dashboard);
+    renderBudgetsView(res.dashboard);
+  }
 }
 
 function populateCategorySelects() {
@@ -861,17 +901,35 @@ function setAiLoading(loading, text = "AI đang phân tích và phân loại chi
 
 async function runAiParse(payload, loadingText) {
   setAiLoading(true, loadingText);
+  $("#ai-saved-card").classList.add("hidden");
   try {
     const provider = $("#ai-provider-override").value;
     const auto_save = $("#toggle-auto-save").checked;
     const result = await api("/api/ai/parse", {
       method: "POST",
-      body: { ...payload, provider, auto_save },
+      body: { ...payload, provider, auto_save, client_date: getLocalDate() },
     });
 
+    if (!result.transactions || !result.transactions.length) {
+      toast("AI không nhận diện được khoản thu/chi nào. Hãy thử nhập kèm số tiền rõ hơn (VD: Ăn trưa 55k).", "warning", 5000);
+      renderAiReview(result);
+      return;
+    }
+
     if (result.auto_saved) {
-      toast(`Đã tự động lưu ${result.saved_transactions.length} giao dịch!`, "success");
+      const saved = result.saved_transactions || [];
+      state.lastSavedAi = saved;
+      const savedMonths = [...new Set(saved.map((t) => String(t.date || "").slice(0, 7)).filter(Boolean))];
+      const otherMonth = savedMonths.find((m) => m !== state.month);
+      toast(
+        otherMonth
+          ? `Đã lưu ${saved.length} giao dịch (có khoản thuộc tháng ${otherMonth})!`
+          : `Đã tự động lưu ${saved.length} giao dịch vào sổ!`,
+        "success",
+        4500
+      );
       $("#ai-result-card").classList.add("hidden");
+      renderAiSavedCard(result, saved);
       clearInputsAfterSave(payload.input_type);
       await loadDashboard();
     } else {
@@ -882,6 +940,44 @@ async function runAiParse(payload, loadingText) {
   } finally {
     setAiLoading(false);
   }
+}
+
+function renderAiSavedCard(result, savedItems) {
+  const card = $("#ai-saved-card");
+  card.classList.remove("hidden");
+  $("#ai-saved-summary").textContent = result.summary || `Đã lưu ${savedItems.length} giao dịch.`;
+  $("#ai-saved-provider").textContent = result.provider || "";
+
+  const tBox = $("#ai-saved-transcript");
+  if (result.transcript) {
+    tBox.classList.remove("hidden");
+    $("#ai-saved-transcript-text").textContent = result.transcript;
+  } else {
+    tBox.classList.add("hidden");
+  }
+
+  $("#ai-saved-list").innerHTML = savedItems
+    .map((tx) => {
+      const meta = getCategoryMeta(tx.category);
+      const isInc = tx.type === "income";
+      return `
+        <div class="recent-item">
+          <div class="recent-left">
+            <div class="cat-avatar" style="background:${meta.color}22">${meta.icon}</div>
+            <div style="min-width:0">
+              <div class="recent-title">${escapeHtml(tx.description || tx.category)}</div>
+              <div class="recent-meta">${escapeHtml(tx.date)} • ${escapeHtml(tx.category)}${tx.merchant ? " • " + escapeHtml(tx.merchant) : ""}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+            <span class="${isInc ? "amount-income" : "amount-expense"}">${isInc ? "+" : "-"}${formatVND(tx.amount)}</span>
+            <button type="button" class="btn btn-ghost btn-xs" data-saved-edit="${escapeHtml(tx.id)}">Sửa</button>
+            <button type="button" class="btn btn-danger btn-xs" data-saved-undo="${escapeHtml(tx.id)}">Hoàn tác</button>
+          </div>
+        </div>`;
+    })
+    .join("");
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function clearInputsAfterSave(type) {
@@ -1120,12 +1216,51 @@ function renderTransactionsTable() {
 
   const sumInc = filtered.filter((t) => t.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
   const sumExp = filtered.filter((t) => t.type === "expense").reduce((a, b) => a + Number(b.amount || 0), 0);
-  $("#tx-summary-bar").innerHTML = `
-    <span>Hiển thị: <strong>${filtered.length}</strong> giao dịch</span>
-    <span class="amount-income">Thu: +${formatVND(sumInc)}</span>
-    <span class="amount-expense">Chi: -${formatVND(sumExp)}</span>
-    <span>Chênh lệch: <strong>${formatVND(sumInc - sumExp)}</strong></span>
+  const net = sumInc - sumExp;
+
+  $("#tx-stats-grid").innerHTML = `
+    <div class="tx-stat-box">
+      <div class="tx-stat-label">Số giao dịch</div>
+      <div class="tx-stat-val">${filtered.length}</div>
+    </div>
+    <div class="tx-stat-box">
+      <div class="tx-stat-label">Tổng thu</div>
+      <div class="tx-stat-val amount-income">+${formatVND(sumInc)}</div>
+    </div>
+    <div class="tx-stat-box">
+      <div class="tx-stat-label">Tổng chi</div>
+      <div class="tx-stat-val amount-expense">-${formatVND(sumExp)}</div>
+    </div>
+    <div class="tx-stat-box">
+      <div class="tx-stat-label">Chênh lệch</div>
+      <div class="tx-stat-val ${net >= 0 ? "amount-income" : "amount-expense"}">${net >= 0 ? "+" : ""}${formatVND(net)}</div>
+    </div>
   `;
+
+  // Category breakdown statistics for filtered expenses
+  const expByCat = {};
+  filtered
+    .filter((t) => t.type === "expense")
+    .forEach((t) => {
+      expByCat[t.category] = (expByCat[t.category] || 0) + Number(t.amount || 0);
+    });
+  const catEntries = Object.entries(expByCat).sort((a, b) => b[1] - a[1]);
+  const catStatsEl = $("#tx-cat-stats");
+  if (catEntries.length > 0 && sumExp > 0) {
+    catStatsEl.classList.remove("hidden");
+    catStatsEl.innerHTML =
+      `<span class="muted text-xs" style="font-weight:700">Thống kê chi theo danh mục:</span>` +
+      catEntries
+        .map(([cat, amt]) => {
+          const meta = getCategoryMeta(cat);
+          const pct = Math.round((amt / sumExp) * 1000) / 10;
+          return `<span class="tx-cat-chip"><span class="color-dot" style="background:${meta.color}"></span>${meta.icon} ${escapeHtml(cat)}: <strong>${formatVND(amt)}</strong> <span class="muted">(${pct}%)</span></span>`;
+        })
+        .join("");
+  } else {
+    catStatsEl.classList.add("hidden");
+    catStatsEl.innerHTML = "";
+  }
 
   const tbody = $("#tx-table-body");
   $("#tx-empty").classList.toggle("hidden", filtered.length > 0);
@@ -1162,7 +1297,7 @@ function openTxModal(tx = null) {
   $("#tx-modal-title").textContent = tx ? "Chỉnh sửa giao dịch" : "Thêm giao dịch thủ công";
   $("#m-id").value = tx ? tx.id : "";
   $("#m-type").value = tx ? tx.type : "expense";
-  $("#m-date").value = tx ? tx.date : new Date().toISOString().slice(0, 10);
+  $("#m-date").value = tx ? tx.date : getLocalDate();
   populateModalCategories($("#m-type").value, tx ? tx.category : "");
   $("#m-amount").value = tx ? tx.amount : "";
   $("#m-description").value = tx ? tx.description : "";
@@ -1363,16 +1498,47 @@ function bindEvents() {
     );
   });
 
+  // AI Auto-Saved card actions
+  $("#btn-ai-saved-goto-tx").addEventListener("click", () => setView("transactions"));
+  $("#btn-ai-saved-close").addEventListener("click", () => $("#ai-saved-card").classList.add("hidden"));
+  $("#ai-saved-list").addEventListener("click", async (e) => {
+    const editBtn = e.target.closest("[data-saved-edit]");
+    if (editBtn) {
+      const tx = state.lastSavedAi.find((t) => t.id === editBtn.dataset.savedEdit);
+      if (tx) openTxModal(tx);
+      return;
+    }
+    const undoBtn = e.target.closest("[data-saved-undo]");
+    if (undoBtn) {
+      const id = undoBtn.dataset.savedUndo;
+      try {
+        await api(`/api/transactions/${encodeURIComponent(id)}`, { method: "DELETE" });
+        state.lastSavedAi = state.lastSavedAi.filter((t) => t.id !== id);
+        if (!state.lastSavedAi.length) {
+          $("#ai-saved-card").classList.add("hidden");
+        } else {
+          renderAiSavedCard({ summary: `Còn ${state.lastSavedAi.length} giao dịch đã lưu.` }, state.lastSavedAi);
+        }
+        toast("Đã hoàn tác (xóa) giao dịch vừa lưu.", "success");
+        await loadDashboard();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    }
+  });
+
   // AI Review table events
-  $("#ai-review-list").addEventListener("input", (e) => {
+  const syncDraftField = (e) => {
     const row = e.target.closest(".review-row");
     if (!row) return;
     const idx = Number(row.dataset.idx);
     const field = e.target.dataset.field;
     if (!field || !state.aiDrafts[idx]) return;
     state.aiDrafts[idx][field] = field === "amount" ? Number(e.target.value) : e.target.value;
-  });
+  };
+  $("#ai-review-list").addEventListener("input", syncDraftField);
   $("#ai-review-list").addEventListener("change", (e) => {
+    syncDraftField(e);
     const row = e.target.closest(".review-row");
     if (!row) return;
     const idx = Number(row.dataset.idx);
@@ -1391,7 +1557,7 @@ function bindEvents() {
   });
   $("#btn-ai-add-row").addEventListener("click", () => {
     state.aiDrafts.push({
-      date: new Date().toISOString().slice(0, 10),
+      date: getLocalDate(),
       type: "expense",
       category: "Ăn uống",
       amount: 0,
@@ -1409,6 +1575,8 @@ function bindEvents() {
   });
   $("#btn-ai-save-all").addEventListener("click", async () => {
     if (!state.aiDrafts.length) return toast("Không có giao dịch nào để lưu.", "warning");
+    const btn = $("#btn-ai-save-all");
+    btn.disabled = true;
     try {
       await api("/api/transactions", { method: "POST", body: { transactions: state.aiDrafts } });
       toast(`Đã lưu ${state.aiDrafts.length} giao dịch thành công!`, "success");
@@ -1419,6 +1587,8 @@ function bindEvents() {
       await loadDashboard();
     } catch (err) {
       toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -1492,18 +1662,26 @@ function bindEvents() {
   $("#budget-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const category = $("#budget-category").value;
-    const amount = Number($("#budget-amount").value);
-    if (!amount || amount <= 0) return toast("Số tiền hạn mức phải lớn hơn 0.", "warning");
+    const amount = parseVndInput($("#budget-amount").value);
+    if (!amount || amount <= 0) {
+      return toast("Vui lòng nhập số tiền hợp lệ (VD: 3000000, 3.000.000 hoặc 3tr).", "warning");
+    }
+    const btn = $("#btn-save-budget");
+    btn.disabled = true;
+    btn.textContent = "Đang lưu...";
     try {
       await api("/api/budgets", {
         method: "POST",
         body: { month: state.month, category, amount },
       });
       $("#budget-amount").value = "";
-      toast("Đã lưu hạn mức ngân sách!", "success");
+      toast(`Đã lưu hạn mức ${formatVND(amount)} cho tháng ${state.month}!`, "success");
       await loadDashboard();
     } catch (err) {
-      toast(err.message, "error");
+      toast("Đặt ngân sách thất bại: " + err.message, "error", 5500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Lưu hạn mức";
     }
   });
 
@@ -1621,12 +1799,14 @@ function bindEvents() {
       toast("Trình duyệt không cho phép copy tự động.", "warning");
     }
   };
-  $("#btn-copy-gs").addEventListener("click", () =>
-    copyCode(state.integrations.google_apps_script, "mã Google Apps Script")
-  );
-  $("#btn-copy-sql").addEventListener("click", () =>
-    copyCode(state.integrations.supabase_schema, "mã SQL Supabase")
-  );
+  $("#btn-copy-gs").addEventListener("click", async () => {
+    await ensureIntegrationsLoaded();
+    copyCode(state.integrations.google_apps_script, "mã Google Apps Script");
+  });
+  $("#btn-copy-sql").addEventListener("click", async () => {
+    await ensureIntegrationsLoaded();
+    copyCode(state.integrations.supabase_schema, "mã SQL Supabase");
+  });
 
   // PIN Lock & Biometric Settings events
   $("#btn-lock-app").addEventListener("click", lockAppNow);
@@ -1715,10 +1895,21 @@ function bindEvents() {
 
 /* ==================== INIT ==================== */
 
+function setStartupBanner(visible, text = "Đang tải dữ liệu tài chính...") {
+  const el = $("#startup-loading-bar");
+  if (!el) return;
+  el.classList.toggle("hidden", !visible);
+  $("#startup-loading-text").textContent = text;
+}
+
 async function bootstrapAndLoad() {
-  await loadBootstrap();
-  state.auth.bootstrapped = true;
-  await loadDashboard();
+  setStartupBanner(true, "Đang tải dữ liệu tài chính...");
+  try {
+    await loadBootstrap();
+    state.auth.bootstrapped = true;
+  } finally {
+    setStartupBanner(false);
+  }
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -1734,8 +1925,13 @@ document.addEventListener("visibilitychange", () => {
 document.addEventListener("DOMContentLoaded", async () => {
   initTheme();
   bindEvents();
+  const slowTimer = setTimeout(() => {
+    setStartupBanner(true, "Máy chủ Cloud đang thức dậy (mất vài giây ở lần mở đầu)...");
+  }, 1800);
   try {
     const authStatus = await api("/api/auth/status");
+    clearTimeout(slowTimer);
+    setStartupBanner(false);
     state.auth.pinEnabled = Boolean(authStatus.pin_enabled);
     state.auth.pinEnvManaged = Boolean(authStatus.pin_env_managed);
     state.auth.unlocked = Boolean(authStatus.unlocked);
@@ -1752,6 +1948,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     await bootstrapAndLoad();
   } catch (err) {
+    clearTimeout(slowTimer);
+    setStartupBanner(false);
     toast("Không thể kết nối máy chủ FinAI: " + err.message, "error");
   }
 });

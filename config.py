@@ -42,7 +42,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "supabase_url": "",
     "supabase_anon_key": "",
     "currency": "VND",
-    "auto_save_ai": False,
+    "auto_save_ai": True,
     "budget_warn_percent": 80,
     "pin_hash": "",
     "pin_salt": "",

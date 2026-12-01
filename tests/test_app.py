@@ -187,6 +187,26 @@ class TestHTTPServerIntegration(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"FinAI", html)
 
+        # HEAD health check returns 200 (for Render & UptimeRobot keep-alive)
+        status, _, _ = self._req("HEAD", "/api/health")
+        self.assertEqual(status, 200)
+
+        # Single-call bootstrap endpoint
+        status, raw, _ = self._req("GET", "/api/bootstrap?month=2026-12")
+        self.assertEqual(status, 200)
+        boot = json.loads(raw)
+        self.assertIn("config", boot)
+        self.assertIn("categories", boot)
+        self.assertIn("dashboard", boot)
+
+        # Google Sheets UTC+7 Date-shifted month parses back to exact Vietnam month
+        self.assertEqual(st_mod._parse_date_or_month("2026-11-30T17:00:00.000Z", want_month=True), "2026-12")
+        self.assertEqual(st_mod._parse_date_or_month("'2026-12-02", want_month=False), "2026-12-02")
+
+        # Empty cloud URL gracefully falls back to SQLite unless strict=True
+        fb = st_mod.get_storage({"storage_provider": "google_sheets", "google_sheets_url": ""})
+        self.assertEqual(fb.provider_name, "sqlite")
+
         # Integrations endpoint
         status, raw, _ = self._req("GET", "/api/integrations")
         self.assertEqual(status, 200)

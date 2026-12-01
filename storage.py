@@ -4,24 +4,90 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import re
 import sqlite3
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from config import SQLITE_PATH, ensure_data_dir
 
+APP_TZ = timezone(timedelta(hours=int(os.environ.get("FINAI_TZ_OFFSET", "7"))))
 
-class StorageError(Exception):
-    """Raised when a storage backend operation fails."""
+# Lightweight in-memory TTL cache for remote cloud backends (Google Sheets / Supabase)
+_CLOUD_CACHE_LOCK = threading.Lock()
+_CLOUD_CACHE: dict[str, tuple[float, Any]] = {}
+_CLOUD_CACHE_TTL = 60.0  # seconds
+
+
+def clear_storage_cache() -> None:
+    with _CLOUD_CACHE_LOCK:
+        _CLOUD_CACHE.clear()
+
+
+def _cache_get(key: str) -> Any:
+    with _CLOUD_CACHE_LOCK:
+        item = _CLOUD_CACHE.get(key)
+        if not item:
+            return None
+        expires, value = item
+        if time.time() > expires:
+            _CLOUD_CACHE.pop(key, None)
+            return None
+        return value
+
+
+def _cache_set(key: str, value: Any) -> None:
+    with _CLOUD_CACHE_LOCK:
+        _CLOUD_CACHE[key] = (time.time() + _CLOUD_CACHE_TTL, value)
+
+
+def _now_local() -> datetime:
+    return datetime.now(APP_TZ)
 
 
 def _now_iso() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return _now_local().replace(tzinfo=None).isoformat(timespec="seconds")
+
+
+def _parse_date_or_month(raw_val: Any, want_month: bool = False) -> str:
+    """Safely parse YYYY-MM-DD / YYYY-MM, including ISO UTC timestamps from Google Sheets."""
+    s = str(raw_val or "").strip().lstrip("'")
+    if not s:
+        return _now_local().strftime("%Y-%m" if want_month else "%Y-%m-%d")
+
+    # Handle ISO UTC timestamp like "2026-11-30T17:00:00.000Z" (Google Sheets GMT+7 shift!)
+    if "T" in s and (s.endswith("Z") or "+" in s[10:] or "-" in s[10:]):
+        try:
+            iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(APP_TZ)
+            return dt.strftime("%Y-%m" if want_month else "%Y-%m-%d")
+        except ValueError:
+            pass
+
+    if want_month:
+        m = re.match(r"^(\d{4})-(\d{1,2})", s)
+        if m:
+            return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}"
+        return _now_local().strftime("%Y-%m")
+
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", s)
+    if m:
+        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    return _now_local().strftime("%Y-%m-%d")
+
+
+class StorageError(Exception):
+    """Raised when a storage backend operation fails."""
 
 
 def normalize_transaction(raw: dict[str, Any]) -> dict[str, Any]:
@@ -37,7 +103,7 @@ def normalize_transaction(raw: dict[str, Any]) -> dict[str, Any]:
     if amount < 0:
         amount = abs(amount)
 
-    date_str = str(raw.get("date") or datetime.now().strftime("%Y-%m-%d"))[:10]
+    date_str = _parse_date_or_month(raw.get("date"), want_month=False)
     category = str(raw.get("category") or ("Thu nhập khác" if tx_type == "income" else "Chi tiêu khác")).strip()
     description = str(raw.get("description") or "").strip()
     merchant = str(raw.get("merchant") or "").strip()
@@ -64,7 +130,7 @@ def normalize_transaction(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def normalize_budget(raw: dict[str, Any]) -> dict[str, Any]:
-    month = str(raw.get("month") or datetime.now().strftime("%Y-%m"))[:7]
+    month = _parse_date_or_month(raw.get("month"), want_month=True)
     category = str(raw.get("category") or "__TOTAL__").strip()
     try:
         amount = round(float(raw.get("amount", 0)), 2)
@@ -304,14 +370,21 @@ class GoogleSheetsStorage(BaseStorage):
         return parsed
 
     def list_transactions(self, month: str | None = None) -> list[dict[str, Any]]:
-        res = self._call("list_transactions", {"month": month or ""})
-        items = [normalize_transaction(x) for x in res.get("transactions", [])]
-        items.sort(key=lambda x: (x["date"], x["created_at"]), reverse=True)
-        return items
+        cache_key = f"gs:{self.webapp_url}:tx:all"
+        cached = _cache_get(cache_key)
+        if cached is None:
+            res = self._call("list_transactions", {"month": ""})
+            cached = [normalize_transaction(x) for x in res.get("transactions", [])]
+            cached.sort(key=lambda x: (x["date"], x["created_at"]), reverse=True)
+            _cache_set(cache_key, cached)
+        if month:
+            return [t for t in cached if str(t.get("date", "")).startswith(month)]
+        return list(cached)
 
     def add_transactions(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         saved = [normalize_transaction(item) for item in items]
         self._call("add_transactions", {"transactions": saved})
+        clear_storage_cache()
         return saved
 
     def update_transaction(self, tx_id: str, updates: dict[str, Any]) -> dict[str, Any]:
@@ -323,23 +396,35 @@ class GoogleSheetsStorage(BaseStorage):
         merged["id"] = tx_id
         norm = normalize_transaction(merged)
         self._call("update_transaction", {"transaction": norm})
+        clear_storage_cache()
         return norm
 
     def delete_transaction(self, tx_id: str) -> bool:
         res = self._call("delete_transaction", {"id": tx_id})
+        clear_storage_cache()
         return bool(res.get("deleted", True))
 
     def list_budgets(self, month: str | None = None) -> list[dict[str, Any]]:
-        res = self._call("list_budgets", {"month": month or ""})
-        return [normalize_budget(x) for x in res.get("budgets", [])]
+        cache_key = f"gs:{self.webapp_url}:budgets:all"
+        cached = _cache_get(cache_key)
+        if cached is None:
+            # Fetch ALL budgets and filter locally so old Apps Scripts with Date-shifted month still match!
+            res = self._call("list_budgets", {"month": ""})
+            cached = [normalize_budget(x) for x in res.get("budgets", [])]
+            _cache_set(cache_key, cached)
+        if month:
+            return [b for b in cached if b.get("month") == month]
+        return list(cached)
 
     def upsert_budget(self, budget: dict[str, Any]) -> dict[str, Any]:
         norm = normalize_budget(budget)
         self._call("upsert_budget", {"budget": norm})
+        clear_storage_cache()
         return norm
 
     def delete_budget(self, month: str, category: str) -> bool:
         res = self._call("delete_budget", {"month": month, "category": category})
+        clear_storage_cache()
         return bool(res.get("deleted", True))
 
     def test_connection(self) -> dict[str, Any]:
@@ -391,12 +476,15 @@ class SupabaseStorage(BaseStorage):
             raise StorageError(f"Không kết nối được Supabase: {e.reason}") from e
 
     def list_transactions(self, month: str | None = None) -> list[dict[str, Any]]:
-        query = "transactions?select=*&order=date.desc,created_at.desc"
+        cache_key = f"sb:{self.base_url}:tx:all"
+        cached = _cache_get(cache_key)
+        if cached is None:
+            rows = self._request("GET", "transactions?select=*&order=date.desc,created_at.desc") or []
+            cached = [normalize_transaction(r) for r in rows]
+            _cache_set(cache_key, cached)
         if month:
-            encoded = urllib.parse.quote(f"{month}%", safe="")
-            query += f"&date=like.{encoded}"
-        rows = self._request("GET", query) or []
-        return [normalize_transaction(r) for r in rows]
+            return [t for t in cached if str(t.get("date", "")).startswith(month)]
+        return list(cached)
 
     def add_transactions(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         saved = [normalize_transaction(item) for item in items]
@@ -406,6 +494,7 @@ class SupabaseStorage(BaseStorage):
             payload=saved,
             extra_headers={"Prefer": "resolution=merge-duplicates,return=representation"},
         )
+        clear_storage_cache()
         return saved
 
     def update_transaction(self, tx_id: str, updates: dict[str, Any]) -> dict[str, Any]:
@@ -423,20 +512,25 @@ class SupabaseStorage(BaseStorage):
             payload=norm,
             extra_headers={"Prefer": "return=representation"},
         )
+        clear_storage_cache()
         return norm
 
     def delete_transaction(self, tx_id: str) -> bool:
         encoded_id = urllib.parse.quote(tx_id, safe="")
         self._request("DELETE", f"transactions?id=eq.{encoded_id}")
+        clear_storage_cache()
         return True
 
     def list_budgets(self, month: str | None = None) -> list[dict[str, Any]]:
-        query = "budgets?select=*&order=month.desc,category.asc"
+        cache_key = f"sb:{self.base_url}:budgets:all"
+        cached = _cache_get(cache_key)
+        if cached is None:
+            rows = self._request("GET", "budgets?select=*&order=month.desc,category.asc") or []
+            cached = [normalize_budget(r) for r in rows]
+            _cache_set(cache_key, cached)
         if month:
-            encoded = urllib.parse.quote(month, safe="")
-            query += f"&month=eq.{encoded}"
-        rows = self._request("GET", query) or []
-        return [normalize_budget(r) for r in rows]
+            return [b for b in cached if b.get("month") == month]
+        return list(cached)
 
     def upsert_budget(self, budget: dict[str, Any]) -> dict[str, Any]:
         norm = normalize_budget(budget)
@@ -446,12 +540,14 @@ class SupabaseStorage(BaseStorage):
             payload=[norm],
             extra_headers={"Prefer": "resolution=merge-duplicates,return=representation"},
         )
+        clear_storage_cache()
         return norm
 
     def delete_budget(self, month: str, category: str) -> bool:
         enc_m = urllib.parse.quote(month, safe="")
         enc_c = urllib.parse.quote(category, safe="")
         self._request("DELETE", f"budgets?month=eq.{enc_m}&category=eq.{enc_c}")
+        clear_storage_cache()
         return True
 
     def test_connection(self) -> dict[str, Any]:
@@ -464,16 +560,20 @@ class SupabaseStorage(BaseStorage):
         }
 
 
-def get_storage(config: dict[str, Any], sqlite_path: Path | None = None) -> BaseStorage:
+def get_storage(config: dict[str, Any], sqlite_path: Path | None = None, strict: bool = False) -> BaseStorage:
     provider = config.get("storage_provider", "sqlite")
     if provider == "google_sheets":
-        return GoogleSheetsStorage(
-            webapp_url=str(config.get("google_sheets_url") or ""),
-            token=str(config.get("google_sheets_token") or ""),
-        )
+        url = str(config.get("google_sheets_url") or "").strip()
+        if url or strict:
+            return GoogleSheetsStorage(
+                webapp_url=url,
+                token=str(config.get("google_sheets_token") or ""),
+            )
+        return SQLiteStorage(db_path=sqlite_path)
     if provider == "supabase":
-        return SupabaseStorage(
-            project_url=str(config.get("supabase_url") or ""),
-            anon_key=str(config.get("supabase_anon_key") or ""),
-        )
+        url = str(config.get("supabase_url") or "").strip()
+        key = str(config.get("supabase_anon_key") or "").strip()
+        if (url and key) or strict:
+            return SupabaseStorage(project_url=url, anon_key=key)
+        return SQLiteStorage(db_path=sqlite_path)
     return SQLiteStorage(db_path=sqlite_path)

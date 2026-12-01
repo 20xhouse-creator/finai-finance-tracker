@@ -10,15 +10,22 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from config import DEFAULT_CATEGORIES
+
+APP_TZ = timezone(timedelta(hours=int(os.environ.get("FINAI_TZ_OFFSET", "7"))))
+
+
+def _local_today_str() -> str:
+    return datetime.now(APP_TZ).strftime("%Y-%m-%d")
 
 
 class AIError(Exception):
@@ -26,7 +33,7 @@ class AIError(Exception):
 
 
 def build_system_prompt(today_str: str | None = None, currency: str = "VND") -> str:
-    today = today_str or datetime.now().strftime("%Y-%m-%d")
+    today = today_str or _local_today_str()
     expense_cats = [c["name"] for c in DEFAULT_CATEGORIES if c["type"] == "expense"]
     income_cats = [c["name"] for c in DEFAULT_CATEGORIES if c["type"] == "income"]
 
@@ -107,7 +114,7 @@ def sanitize_ai_result(
     provider: str,
     today_str: str | None = None,
 ) -> dict[str, Any]:
-    today = today_str or datetime.now().strftime("%Y-%m-%d")
+    today = today_str or _local_today_str()
     valid_expense = {c["name"] for c in DEFAULT_CATEGORIES if c["type"] == "expense"}
     valid_income = {c["name"] for c in DEFAULT_CATEGORIES if c["type"] == "income"}
 
@@ -264,6 +271,7 @@ def _call_gemini(
     text: str = "",
     media_base64: str = "",
     media_mime: str = "",
+    today_str: str | None = None,
 ) -> dict[str, Any]:
     api_key = str(config.get("gemini_api_key") or "").strip()
     if not api_key:
@@ -273,7 +281,8 @@ def _call_gemini(
     if model.startswith(("gemini-1.5", "gemini-2.0", "gemini-2.5")):
         model = "gemini-4-hydrogen"
     currency = str(config.get("currency") or "VND")
-    system_prompt = build_system_prompt(currency=currency)
+    resolved_today = today_str or _local_today_str()
+    system_prompt = build_system_prompt(today_str=resolved_today, currency=currency)
 
     parts: list[dict[str, Any]] = []
     if input_type == "text":
@@ -347,7 +356,7 @@ def _call_gemini(
     content_parts = candidates[0].get("content", {}).get("parts", [])
     raw_text = "".join(str(p.get("text") or "") for p in content_parts)
     parsed = extract_json_object(raw_text)
-    return sanitize_ai_result(parsed, source=input_type, provider=f"gemini:{used_model}")
+    return sanitize_ai_result(parsed, source=input_type, provider=f"gemini:{used_model}", today_str=resolved_today)
 
 
 def _transcribe_openai_whisper(
@@ -397,6 +406,7 @@ def _call_openai(
     text: str = "",
     media_base64: str = "",
     media_mime: str = "",
+    today_str: str | None = None,
 ) -> dict[str, Any]:
     api_key = str(config.get("openai_api_key") or "").strip()
     if not api_key:
@@ -405,7 +415,8 @@ def _call_openai(
     model = str(config.get("openai_model") or "gpt-4o-mini").strip()
     whisper_model = str(config.get("openai_whisper_model") or "whisper-1").strip()
     currency = str(config.get("currency") or "VND")
-    system_prompt = build_system_prompt(currency=currency)
+    resolved_today = today_str or _local_today_str()
+    system_prompt = build_system_prompt(today_str=resolved_today, currency=currency)
 
     transcript_from_whisper = ""
     user_content: Any
@@ -466,7 +477,7 @@ def _call_openai(
     parsed = extract_json_object(raw_text)
     if transcript_from_whisper and not parsed.get("transcript"):
         parsed["transcript"] = transcript_from_whisper
-    return sanitize_ai_result(parsed, source=input_type, provider=f"openai:{model}")
+    return sanitize_ai_result(parsed, source=input_type, provider=f"openai:{model}", today_str=resolved_today)
 
 
 def parse_expense_with_ai(
@@ -476,6 +487,7 @@ def parse_expense_with_ai(
     media_base64: str = "",
     media_mime: str = "",
     provider_override: str | None = None,
+    today_str: str | None = None,
 ) -> dict[str, Any]:
     provider = (provider_override or config.get("ai_provider") or "gemini").lower().strip()
     if input_type == "text" and not text.strip():
@@ -484,8 +496,8 @@ def parse_expense_with_ai(
         raise AIError("Thiếu dữ liệu tệp âm thanh hoặc hình ảnh.")
 
     if provider == "openai":
-        return _call_openai(config, input_type, text, media_base64, media_mime)
-    return _call_gemini(config, input_type, text, media_base64, media_mime)
+        return _call_openai(config, input_type, text, media_base64, media_mime, today_str=today_str)
+    return _call_gemini(config, input_type, text, media_base64, media_mime, today_str=today_str)
 
 
 def test_ai_connection(config: dict[str, Any], provider_override: str | None = None) -> dict[str, Any]:

@@ -10,6 +10,7 @@ import os
 import sys
 import urllib.parse
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,7 +46,7 @@ from config import (
     load_config,
     save_config,
 )
-from storage import SQLiteStorage, StorageError, get_storage
+from storage import APP_TZ, SQLiteStorage, StorageError, clear_storage_cache, get_storage
 
 STATIC_DIR = BASE_DIR / "static"
 INTEGRATIONS_DIR = BASE_DIR / "integrations"
@@ -354,10 +355,32 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Payload phải là một đối tượng JSON.")
         return parsed
 
-    def _get_cfg_and_storage(self):
+    def _get_cfg_and_storage(self, strict: bool = False):
         cfg = load_config(self.config_path)
-        storage = get_storage(cfg, sqlite_path=self.sqlite_path)
+        storage = get_storage(cfg, sqlite_path=self.sqlite_path, strict=strict)
         return cfg, storage
+
+    def _load_dashboard_payload(self, cfg: dict[str, Any], month: str) -> dict[str, Any]:
+        storage = get_storage(cfg, sqlite_path=self.sqlite_path)
+        # Fetch transactions & budgets in parallel (cuts Google Sheets / Supabase load time in half!)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_tx = pool.submit(storage.list_transactions, None)
+            f_bg = pool.submit(storage.list_budgets, month)
+            all_txs = f_tx.result()
+            budgets = f_bg.result()
+        warn_pct = int(cfg.get("budget_warn_percent") or 80)
+        return compute_dashboard(all_txs, budgets, month, warn_percent=warn_pct)
+
+    def do_HEAD(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ("/", "/api/health"):
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(HTTPStatus.OK)
+        self.end_headers()
 
     def _serve_static(self, rel_path: str) -> None:
         clean = rel_path.lstrip("/") or "index.html"
@@ -377,6 +400,10 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
+        if target.name == "index.html":
+            self.send_header("Cache-Control", "no-cache")
+        else:
+            self.send_header("Cache-Control", "public, max-age=300")
         self.end_headers()
         self.wfile.write(content)
 
@@ -409,6 +436,19 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
             if not self._require_unlocked(cfg):
                 return
 
+            if path == "/api/bootstrap":
+                month = (qs.get("month") or [datetime.now(APP_TZ).strftime("%Y-%m")])[0].strip()
+                dash = self._load_dashboard_payload(cfg, month)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "config": get_public_config(cfg),
+                        "categories": DEFAULT_CATEGORIES,
+                        "dashboard": dash,
+                    },
+                )
+                return
+
             if path == "/api/categories":
                 self._send_json(HTTPStatus.OK, {"categories": DEFAULT_CATEGORIES})
                 return
@@ -437,19 +477,15 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/budgets":
-                month = (qs.get("month") or [datetime.now().strftime("%Y-%m")])[0].strip()
+                month = (qs.get("month") or [datetime.now(APP_TZ).strftime("%Y-%m")])[0].strip()
                 _, storage = self._get_cfg_and_storage()
                 budgets = storage.list_budgets(month=month)
                 self._send_json(HTTPStatus.OK, {"month": month, "budgets": budgets})
                 return
 
             if path == "/api/dashboard":
-                month = (qs.get("month") or [datetime.now().strftime("%Y-%m")])[0].strip()
-                cfg, storage = self._get_cfg_and_storage()
-                all_txs = storage.list_transactions(month=None)
-                budgets = storage.list_budgets(month=month)
-                warn_pct = int(cfg.get("budget_warn_percent") or 80)
-                dash = compute_dashboard(all_txs, budgets, month, warn_percent=warn_pct)
+                month = (qs.get("month") or [datetime.now(APP_TZ).strftime("%Y-%m")])[0].strip()
+                dash = self._load_dashboard_payload(cfg, month)
                 self._send_json(HTTPStatus.OK, dash)
                 return
 
@@ -689,6 +725,7 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/config":
                 safe_updates = {k: v for k, v in body.items() if k not in INTERNAL_PIN_FIELDS}
                 updated = save_config(safe_updates, config_path=self.config_path)
+                clear_storage_cache()
                 self._send_json(HTTPStatus.OK, {"ok": True, "config": get_public_config(updated)})
                 return
 
@@ -699,7 +736,8 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                 media_base64 = str(body.get("media_base64") or "")
                 media_mime = str(body.get("media_mime") or "")
                 provider_override = body.get("provider") or None
-                auto_save = bool(body.get("auto_save", cfg.get("auto_save_ai", False)))
+                client_date = str(body.get("client_date") or "").strip()[:10] or None
+                auto_save = bool(body.get("auto_save", cfg.get("auto_save_ai", True)))
 
                 result = parse_expense_with_ai(
                     config=cfg,
@@ -708,6 +746,7 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                     media_base64=media_base64,
                     media_mime=media_mime,
                     provider_override=provider_override,
+                    today_str=client_date,
                 )
 
                 saved_items: list[dict[str, Any]] = []
@@ -761,13 +800,14 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/storage/test":
-                _, storage = self._get_cfg_and_storage()
+                clear_storage_cache()
+                _, storage = self._get_cfg_and_storage(strict=True)
                 res = storage.test_connection()
                 self._send_json(HTTPStatus.OK, res)
                 return
 
             if path == "/api/storage/sync-local-to-cloud":
-                cfg, target_storage = self._get_cfg_and_storage()
+                cfg, target_storage = self._get_cfg_and_storage(strict=True)
                 if cfg.get("storage_provider", "sqlite") == "sqlite":
                     raise ValueError("Hãy chọn Google Sheets hoặc Supabase trong Cài đặt trước khi đồng bộ lên Cloud.")
                 local = SQLiteStorage(db_path=self.sqlite_path)

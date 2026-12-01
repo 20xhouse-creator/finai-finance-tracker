@@ -48,6 +48,16 @@ function getOrCreateSheet(name, headers) {
   return sheet;
 }
 
+function formatCellVal(val, header) {
+  if (val instanceof Date) {
+    const tz = Session.getScriptTimeZone();
+    if (header === "date") return Utilities.formatDate(val, tz, "yyyy-MM-dd");
+    if (header === "month") return Utilities.formatDate(val, tz, "yyyy-MM");
+    return Utilities.formatDate(val, tz, "yyyy-MM-dd'T'HH:mm:ss");
+  }
+  return val;
+}
+
 function sheetToObjects(sheet, headers) {
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) return [];
@@ -57,16 +67,21 @@ function sheetToObjects(sheet, headers) {
     .map((row) => {
       const obj = {};
       headers.forEach((h, i) => {
-        let val = row[i];
-        if (val instanceof Date && h === "date") {
-          val = Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd");
-        } else if (val instanceof Date) {
-          val = val.toISOString();
-        }
-        obj[h] = val;
+        obj[h] = formatCellVal(row[i], h);
       });
       return obj;
     });
+}
+
+function safeTextRow(obj, headers) {
+  return headers.map((h) => {
+    const v = obj[h] ?? "";
+    // Prefix date & month with apostrophe so Google Sheets keeps plain text (no Date timezone shift!)
+    if ((h === "date" || h === "month") && v !== "") {
+      return "'" + String(v);
+    }
+    return v;
+  });
 }
 
 function jsonOut(data) {
@@ -110,7 +125,7 @@ function doPost(e) {
       const list = payload.transactions || [];
       list.forEach((tx) => {
         if (!existingIds.has(String(tx.id))) {
-          sheet.appendRow(TX_HEADERS.map((h) => tx[h] ?? ""));
+          sheet.appendRow(safeTextRow(tx, TX_HEADERS));
         }
       });
       return jsonOut({ ok: true, count: list.length });
@@ -126,7 +141,7 @@ function doPost(e) {
           if (String(ids[i][0]) === String(tx.id)) {
             sheet
               .getRange(i + 2, 1, 1, TX_HEADERS.length)
-              .setValues([TX_HEADERS.map((h) => tx[h] ?? "")]);
+              .setValues([safeTextRow(tx, TX_HEADERS)]);
             return jsonOut({ ok: true });
           }
         }
@@ -165,15 +180,16 @@ function doPost(e) {
       if (lastRow > 1) {
         const rows = sheet.getRange(2, 1, lastRow - 1, BUDGET_HEADERS.length).getValues();
         for (let i = 0; i < rows.length; i++) {
-          if (String(rows[i][1]) === String(b.month) && String(rows[i][2]) === String(b.category)) {
+          const rowMonth = String(formatCellVal(rows[i][1], "month"));
+          if (rowMonth === String(b.month) && String(rows[i][2]) === String(b.category)) {
             sheet
               .getRange(i + 2, 1, 1, BUDGET_HEADERS.length)
-              .setValues([BUDGET_HEADERS.map((h) => b[h] ?? "")]);
+              .setValues([safeTextRow(b, BUDGET_HEADERS)]);
             return jsonOut({ ok: true });
           }
         }
       }
-      sheet.appendRow(BUDGET_HEADERS.map((h) => b[h] ?? ""));
+      sheet.appendRow(safeTextRow(b, BUDGET_HEADERS));
       return jsonOut({ ok: true });
     }
 
@@ -183,10 +199,8 @@ function doPost(e) {
       if (lastRow > 1) {
         const rows = sheet.getRange(2, 1, lastRow - 1, BUDGET_HEADERS.length).getValues();
         for (let i = rows.length - 1; i >= 0; i--) {
-          if (
-            String(rows[i][1]) === String(payload.month) &&
-            String(rows[i][2]) === String(payload.category)
-          ) {
+          const rowMonth = String(formatCellVal(rows[i][1], "month"));
+          if (rowMonth === String(payload.month) && String(rows[i][2]) === String(payload.category)) {
             sheet.deleteRow(i + 2);
             return jsonOut({ ok: true, deleted: true });
           }

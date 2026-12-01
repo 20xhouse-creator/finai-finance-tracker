@@ -761,6 +761,49 @@ textarea { resize: vertical; }
   font-weight: 600;
 }
 
+.tx-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.tx-stat-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 13px;
+}
+.tx-stat-label { font-size: 0.75rem; color: var(--text-muted); font-weight: 600; }
+.tx-stat-val { font-size: 1.05rem; font-weight: 800; margin-top: 2px; }
+
+.tx-cat-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  align-items: center;
+}
+.tx-cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.ai-saved-card {
+  border-color: color-mix(in srgb, var(--income) 45%, var(--border));
+  background: color-mix(in srgb, var(--income) 4%, var(--surface));
+}
+
 .table-wrap { overflow-x: auto; }
 .tx-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 .tx-table th {
@@ -967,6 +1010,7 @@ textarea { resize: vertical; }
   .field-row { flex-direction: column; align-items: stretch; }
   .hide-xs { display: none; }
   .toast-container { left: 14px; right: 14px; bottom: 76px; max-width: none; }
+  .tx-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 480px) {

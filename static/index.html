@@ -11,9 +11,6 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <title>FinAI — Quản lý Tài chính Thông minh</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -86,6 +83,14 @@
       </header>
 
       <main class="content">
+        <!-- Startup / Cloud Wakeup Indicator -->
+        <div id="startup-loading-bar" class="banner banner-info hidden">
+          <div class="banner-body" style="flex-direction:row;align-items:center;gap:10px">
+            <div class="spinner"></div>
+            <span id="startup-loading-text">Đang tải dữ liệu tài chính...</span>
+          </div>
+        </div>
+
         <!-- Global API Setup Notice -->
         <div id="api-setup-banner" class="banner banner-info hidden">
           <div class="banner-body">
@@ -208,7 +213,7 @@
                   <option value="openai">OpenAI (ChatGPT)</option>
                 </select>
                 <label class="toggle-inline">
-                  <input type="checkbox" id="toggle-auto-save" />
+                  <input type="checkbox" id="toggle-auto-save" checked />
                   <span>Tự lưu ngay</span>
                 </label>
               </div>
@@ -302,6 +307,26 @@
             </div>
           </div>
 
+          <!-- AI Auto-Saved Confirmation Card -->
+          <div id="ai-saved-card" class="card ai-saved-card hidden">
+            <div class="card-header">
+              <div>
+                <h3>✅ Đã lưu tự động vào sổ giao dịch</h3>
+                <div id="ai-saved-summary" class="muted text-sm"></div>
+              </div>
+              <span id="ai-saved-provider" class="pill ok"></span>
+            </div>
+            <div id="ai-saved-transcript" class="transcript-box hidden">
+              <strong>Nội dung AI nghe / đọc được:</strong>
+              <p id="ai-saved-transcript-text"></p>
+            </div>
+            <div id="ai-saved-list" class="recent-list"></div>
+            <div class="review-footer">
+              <button type="button" id="btn-ai-saved-goto-tx" class="btn btn-primary btn-sm">🧾 Xem sổ giao dịch</button>
+              <button type="button" id="btn-ai-saved-close" class="btn btn-ghost btn-sm">Đóng</button>
+            </div>
+          </div>
+
           <!-- AI Review & Confirm Card -->
           <div id="ai-result-card" class="card ai-result hidden">
             <div class="card-header">
@@ -361,7 +386,9 @@
               </div>
             </div>
 
-            <div class="tx-summary-bar" id="tx-summary-bar"></div>
+            <div class="tx-stats-grid" id="tx-stats-grid"></div>
+            <div class="tx-cat-stats hidden" id="tx-cat-stats"></div>
+            <div class="tx-summary-bar hidden" id="tx-summary-bar"></div>
 
             <div class="table-wrap">
               <table class="tx-table">
@@ -401,8 +428,8 @@
 
             <form id="budget-form" class="budget-form">
               <select id="budget-category" required></select>
-              <input type="number" id="budget-amount" min="1000" step="1000" placeholder="Hạn mức (VD: 3000000)" required />
-              <button type="submit" class="btn btn-primary">Lưu hạn mức</button>
+              <input type="text" id="budget-amount" inputmode="decimal" placeholder="Hạn mức (VD: 3000000 hoặc 3tr, 500k)" required />
+              <button type="submit" id="btn-save-budget" class="btn btn-primary">Lưu hạn mức</button>
             </form>
           </div>
 
