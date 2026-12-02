@@ -404,11 +404,13 @@ textarea { resize: vertical; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 10px;
 }
 .wallets-section-head h3 { margin: 0; font-size: 0.96rem; font-weight: 800; }
-.wallets-head-actions { display: flex; gap: 6px; }
+.wallets-head-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.wallets-head-actions .btn { white-space: nowrap; }
 
 .wallets-grid {
   display: grid;
@@ -1156,7 +1158,12 @@ textarea { resize: vertical; }
   .month-picker .icon-btn { width: 24px; height: 28px; }
   .icon-btn { width: 30px; height: 30px; }
   #btn-quick-ai { padding: 7px 10px; }
-  .wallets-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wallets-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .wallet-card { padding: 11px 11px; }
+  .wallet-card-icon { width: 24px; height: 24px; font-size: 0.85rem; border-radius: 7px; }
+  .wallet-card-name { font-size: 0.8rem; gap: 5px; }
+  .wallet-edit-btn { width: 22px; height: 22px; font-size: 0.7rem; }
+  .wallet-card-bal { font-size: 1rem; }
 }
 
 /* PIN Lock Overlay */
