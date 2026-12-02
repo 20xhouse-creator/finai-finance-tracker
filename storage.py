@@ -710,7 +710,7 @@ class SupabaseStorage(BaseStorage):
         norm = normalize_budget(budget)
         self._request(
             "POST",
-            "budgets?on_conflict=month,category",
+            "budgets?on_conflict=id",
             payload=[norm],
             extra_headers={"Prefer": "resolution=merge-duplicates,return=representation"},
         )
@@ -720,10 +720,8 @@ class SupabaseStorage(BaseStorage):
     def delete_budget(self, month: str, category: str, wallet: str = "") -> bool:
         enc_m = urllib.parse.quote(month, safe="")
         enc_c = urllib.parse.quote(category, safe="")
-        q = f"budgets?month=eq.{enc_m}&category=eq.{enc_c}"
-        if wallet:
-            enc_w = urllib.parse.quote(wallet, safe="")
-            q += f"&wallet=eq.{enc_w}"
+        enc_w = urllib.parse.quote(wallet or "", safe="")
+        q = f"budgets?month=eq.{enc_m}&category=eq.{enc_c}&wallet=eq.{enc_w}"
         self._request("DELETE", q)
         clear_storage_cache()
         return True

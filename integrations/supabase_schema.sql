@@ -39,9 +39,21 @@ CREATE TABLE IF NOT EXISTS public.wallets (
   created_at TEXT NOT NULL
 );
 
--- Bổ sung cột wallet nếu bạn đã tạo bảng trước đây:
+-- Bổ sung cột wallet & nâng cấp khóa UNIQUE nếu bạn đã tạo bảng trước đây (không mất dữ liệu cũ):
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS wallet TEXT DEFAULT 'Ví cá nhân';
+UPDATE public.transactions SET wallet = 'Ví cá nhân' WHERE wallet IS NULL OR wallet = '';
+
 ALTER TABLE public.budgets ADD COLUMN IF NOT EXISTS wallet TEXT DEFAULT '';
+UPDATE public.budgets SET wallet = '' WHERE wallet IS NULL;
+ALTER TABLE public.budgets DROP CONSTRAINT IF EXISTS budgets_month_category_key;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'budgets_month_wallet_category_key'
+  ) THEN
+    ALTER TABLE public.budgets ADD CONSTRAINT budgets_month_wallet_category_key UNIQUE (month, wallet, category);
+  END IF;
+END $$;
 
 INSERT INTO public.wallets (id, name, icon, color, initial_balance, note, created_at)
 VALUES
