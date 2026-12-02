@@ -78,8 +78,84 @@ def compute_dashboard(
     month_budgets: list[dict[str, Any]],
     month: str,
     warn_percent: int = 80,
+    wallets: list[dict[str, Any]] | None = None,
+    wallet_filter: str = "",
 ) -> dict[str, Any]:
-    month_txs = [t for t in all_transactions if str(t.get("date", "")).startswith(month)]
+    # 1. Compute live balances for every wallet across ALL time + current month
+    wallet_list = wallets or [
+        {"id": "vi-ca-nhan", "name": "Ví cá nhân", "icon": "👤", "color": "#4f46e5", "initial_balance": 0.0, "note": ""},
+        {"id": "vi-gia-dinh", "name": "Ví gia đình", "icon": "🏠", "color": "#10b981", "initial_balance": 0.0, "note": ""},
+    ]
+    w_stats: dict[str, dict[str, Any]] = {}
+    for w in wallet_list:
+        w_stats[w["name"]] = {
+            **w,
+            "all_income": 0.0,
+            "all_expense": 0.0,
+            "month_income": 0.0,
+            "month_expense": 0.0,
+            "month_tx_count": 0,
+        }
+
+    for t in all_transactions:
+        wname = str(t.get("wallet") or "Ví cá nhân").strip() or "Ví cá nhân"
+        if wname not in w_stats:
+            w_stats[wname] = {
+                "id": wname.lower().replace(" ", "-"),
+                "name": wname,
+                "icon": "👛",
+                "color": "#64748b",
+                "initial_balance": 0.0,
+                "note": "",
+                "all_income": 0.0,
+                "all_expense": 0.0,
+                "month_income": 0.0,
+                "month_expense": 0.0,
+                "month_tx_count": 0,
+            }
+        amt = float(t.get("amount", 0))
+        is_inc = t.get("type") == "income"
+        if is_inc:
+            w_stats[wname]["all_income"] += amt
+        else:
+            w_stats[wname]["all_expense"] += amt
+        if str(t.get("date", "")).startswith(month):
+            w_stats[wname]["month_tx_count"] += 1
+            if is_inc:
+                w_stats[wname]["month_income"] += amt
+            else:
+                w_stats[wname]["month_expense"] += amt
+
+    wallet_summaries = []
+    total_wallet_balance = 0.0
+    for wname, st in w_stats.items():
+        bal = round(float(st.get("initial_balance", 0)) + st["all_income"] - st["all_expense"], 2)
+        total_wallet_balance += bal
+        wallet_summaries.append(
+            {
+                "id": st["id"],
+                "name": st["name"],
+                "icon": st["icon"],
+                "color": st["color"],
+                "initial_balance": round(float(st.get("initial_balance", 0)), 2),
+                "note": st.get("note", ""),
+                "balance": bal,
+                "month_income": round(st["month_income"], 2),
+                "month_expense": round(st["month_expense"], 2),
+                "month_tx_count": st["month_tx_count"],
+            }
+        )
+
+    # 2. Apply active wallet filter to dashboard metrics & charts
+    wf = (wallet_filter or "").strip()
+    scoped_all_txs = (
+        [t for t in all_transactions if (t.get("wallet") or "Ví cá nhân") == wf]
+        if wf
+        else all_transactions
+    )
+    scoped_budgets = [b for b in month_budgets if (b.get("wallet") or "") == wf]
+
+    month_txs = [t for t in scoped_all_txs if str(t.get("date", "")).startswith(month)]
 
     total_income = sum(float(t.get("amount", 0)) for t in month_txs if t.get("type") == "income")
     total_expense = sum(float(t.get("amount", 0)) for t in month_txs if t.get("type") == "expense")
@@ -130,7 +206,7 @@ def compute_dashboard(
     # Last 6 months trend
     months_6 = _last_n_months(month, 6)
     monthly_acc: dict[str, dict[str, float]] = {m: {"income": 0.0, "expense": 0.0} for m in months_6}
-    for t in all_transactions:
+    for t in scoped_all_txs:
         tx_m = str(t.get("date", ""))[:7]
         if tx_m in monthly_acc:
             amt = float(t.get("amount", 0))
@@ -153,7 +229,7 @@ def compute_dashboard(
     alerts = []
     overall_budget = 0.0
 
-    for b in month_budgets:
+    for b in scoped_budgets:
         cat = b["category"]
         limit_amt = float(b["amount"])
         if limit_amt <= 0:
@@ -214,6 +290,7 @@ def compute_dashboard(
 
     return {
         "month": month,
+        "wallet": wf,
         "summary": {
             "total_income": round(total_income, 2),
             "total_expense": round(total_expense, 2),
@@ -224,7 +301,9 @@ def compute_dashboard(
             "overall_budget_percent": round((total_expense / overall_budget) * 100, 1)
             if overall_budget > 0
             else 0.0,
+            "total_wallet_balance": round(total_wallet_balance, 2),
         },
+        "wallets": wallet_summaries,
         "category_breakdown": category_breakdown,
         "daily_series": daily_series,
         "monthly_series": monthly_series,
@@ -360,16 +439,25 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
         storage = get_storage(cfg, sqlite_path=self.sqlite_path, strict=strict)
         return cfg, storage
 
-    def _load_dashboard_payload(self, cfg: dict[str, Any], month: str) -> dict[str, Any]:
+    def _load_dashboard_payload(self, cfg: dict[str, Any], month: str, wallet_filter: str = "") -> dict[str, Any]:
         storage = get_storage(cfg, sqlite_path=self.sqlite_path)
-        # Fetch transactions & budgets in parallel (cuts Google Sheets / Supabase load time in half!)
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        # Fetch transactions, budgets & wallets in parallel
+        with ThreadPoolExecutor(max_workers=3) as pool:
             f_tx = pool.submit(storage.list_transactions, None)
             f_bg = pool.submit(storage.list_budgets, month)
+            f_wl = pool.submit(storage.list_wallets)
             all_txs = f_tx.result()
             budgets = f_bg.result()
+            wallets = f_wl.result()
         warn_pct = int(cfg.get("budget_warn_percent") or 80)
-        return compute_dashboard(all_txs, budgets, month, warn_percent=warn_pct)
+        return compute_dashboard(
+            all_txs,
+            budgets,
+            month,
+            warn_percent=warn_pct,
+            wallets=wallets,
+            wallet_filter=wallet_filter,
+        )
 
     def do_HEAD(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -438,15 +526,22 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/bootstrap":
                 month = (qs.get("month") or [datetime.now(APP_TZ).strftime("%Y-%m")])[0].strip()
-                dash = self._load_dashboard_payload(cfg, month)
+                wallet_filter = (qs.get("wallet") or [""])[0].strip()
+                dash = self._load_dashboard_payload(cfg, month, wallet_filter=wallet_filter)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "config": get_public_config(cfg),
                         "categories": DEFAULT_CATEGORIES,
+                        "wallets": dash.get("wallets", []),
                         "dashboard": dash,
                     },
                 )
+                return
+
+            if path == "/api/wallets":
+                _, storage = self._get_cfg_and_storage()
+                self._send_json(HTTPStatus.OK, {"wallets": storage.list_wallets()})
                 return
 
             if path == "/api/categories":
@@ -471,37 +566,46 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/transactions":
                 month = (qs.get("month") or [""])[0].strip() or None
+                wallet_filter = (qs.get("wallet") or [""])[0].strip()
                 _, storage = self._get_cfg_and_storage()
                 txs = storage.list_transactions(month=month)
+                if wallet_filter:
+                    txs = [t for t in txs if (t.get("wallet") or "Ví cá nhân") == wallet_filter]
                 self._send_json(HTTPStatus.OK, {"transactions": txs})
                 return
 
             if path == "/api/budgets":
                 month = (qs.get("month") or [datetime.now(APP_TZ).strftime("%Y-%m")])[0].strip()
+                wallet_filter = (qs.get("wallet") or [""])[0].strip()
                 _, storage = self._get_cfg_and_storage()
-                budgets = storage.list_budgets(month=month)
-                self._send_json(HTTPStatus.OK, {"month": month, "budgets": budgets})
+                budgets = [b for b in storage.list_budgets(month=month) if (b.get("wallet") or "") == wallet_filter]
+                self._send_json(HTTPStatus.OK, {"month": month, "wallet": wallet_filter, "budgets": budgets})
                 return
 
             if path == "/api/dashboard":
                 month = (qs.get("month") or [datetime.now(APP_TZ).strftime("%Y-%m")])[0].strip()
-                dash = self._load_dashboard_payload(cfg, month)
+                wallet_filter = (qs.get("wallet") or [""])[0].strip()
+                dash = self._load_dashboard_payload(cfg, month, wallet_filter=wallet_filter)
                 self._send_json(HTTPStatus.OK, dash)
                 return
 
             if path == "/api/export/csv":
                 month = (qs.get("month") or [""])[0].strip() or None
+                wallet_filter = (qs.get("wallet") or [""])[0].strip()
                 _, storage = self._get_cfg_and_storage()
                 txs = storage.list_transactions(month=month)
+                if wallet_filter:
+                    txs = [t for t in txs if (t.get("wallet") or "Ví cá nhân") == wallet_filter]
                 buf = io.StringIO()
                 writer = csv.writer(buf)
                 writer.writerow(
-                    ["Ngày", "Loại", "Danh mục", "Số tiền", "Mô tả", "Cửa hàng/Đối tác", "Nguồn nhập", "AI", "Ghi chú"]
+                    ["Ngày", "Ví", "Loại", "Danh mục", "Số tiền", "Mô tả", "Cửa hàng/Đối tác", "Nguồn nhập", "AI", "Ghi chú"]
                 )
                 for t in txs:
                     writer.writerow(
                         [
                             t["date"],
+                            t.get("wallet", "Ví cá nhân"),
                             "Thu nhập" if t["type"] == "income" else "Chi tiêu",
                             t["category"],
                             t["amount"],
@@ -731,6 +835,7 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/ai/parse":
                 cfg = load_config(self.config_path)
+                storage = get_storage(cfg, sqlite_path=self.sqlite_path)
                 input_type = str(body.get("input_type") or "text").lower()
                 text = str(body.get("text") or "")
                 media_base64 = str(body.get("media_base64") or "")
@@ -738,6 +843,10 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                 provider_override = body.get("provider") or None
                 client_date = str(body.get("client_date") or "").strip()[:10] or None
                 auto_save = bool(body.get("auto_save", cfg.get("auto_save_ai", True)))
+
+                wallets = storage.list_wallets()
+                wallet_names = [w["name"] for w in wallets] or ["Ví cá nhân", "Ví gia đình"]
+                default_wallet = str(body.get("default_wallet") or "").strip() or wallet_names[0]
 
                 result = parse_expense_with_ai(
                     config=cfg,
@@ -747,15 +856,74 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                     media_mime=media_mime,
                     provider_override=provider_override,
                     today_str=client_date,
+                    wallet_names=wallet_names,
+                    default_wallet=default_wallet,
                 )
 
                 saved_items: list[dict[str, Any]] = []
                 if auto_save and result.get("transactions"):
-                    storage = get_storage(cfg, sqlite_path=self.sqlite_path)
                     saved_items = storage.add_transactions(result["transactions"])
                 result["auto_saved"] = bool(saved_items)
                 result["saved_transactions"] = saved_items
                 self._send_json(HTTPStatus.OK, result)
+                return
+
+            if path == "/api/wallets":
+                _, storage = self._get_cfg_and_storage()
+                saved = storage.upsert_wallet(body)
+                self._send_json(HTTPStatus.OK, {"ok": True, "wallet": saved, "wallets": storage.list_wallets()})
+                return
+
+            if path == "/api/wallets/transfer":
+                _, storage = self._get_cfg_and_storage()
+                from_w = str(body.get("from_wallet") or "").strip()
+                to_w = str(body.get("to_wallet") or "").strip()
+                try:
+                    amount = round(float(body.get("amount", 0)), 2)
+                except (TypeError, ValueError):
+                    amount = 0.0
+                if not from_w or not to_w:
+                    raise ValueError("Vui lòng chọn cả ví nguồn và ví đích.")
+                if from_w == to_w:
+                    raise ValueError("Ví nguồn và ví đích phải khác nhau.")
+                if amount <= 0:
+                    raise ValueError("Số tiền chuyển phải lớn hơn 0.")
+                tx_date = str(body.get("date") or datetime.now(APP_TZ).strftime("%Y-%m-%d"))[:10]
+                note = str(body.get("note") or "").strip()
+                saved = storage.add_transactions(
+                    [
+                        {
+                            "date": tx_date,
+                            "type": "expense",
+                            "amount": amount,
+                            "category": "Chi tiêu khác",
+                            "wallet": from_w,
+                            "description": f"Chuyển sang {to_w}",
+                            "merchant": to_w,
+                            "source": "manual",
+                            "note": note or f"Chuyển nội bộ từ {from_w} sang {to_w}",
+                        },
+                        {
+                            "date": tx_date,
+                            "type": "income",
+                            "amount": amount,
+                            "category": "Thu nhập khác",
+                            "wallet": to_w,
+                            "description": f"Nhận chuyển từ {from_w}",
+                            "merchant": from_w,
+                            "source": "manual",
+                            "note": note or f"Nhận chuyển nội bộ từ {from_w}",
+                        },
+                    ]
+                )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "message": f"Đã chuyển {round(amount):,} đ từ {from_w} sang {to_w}!".replace(",", "."),
+                        "transactions": saved,
+                    },
+                )
                 return
 
             if path == "/api/ai/test":
@@ -813,6 +981,12 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                 local = SQLiteStorage(db_path=self.sqlite_path)
                 local_txs = local.list_transactions()
                 local_budgets = local.list_budgets()
+                local_wallets = local.list_wallets()
+                for w in local_wallets:
+                    try:
+                        target_storage.upsert_wallet(w)
+                    except StorageError:
+                        pass
                 if local_txs:
                     target_storage.add_transactions(local_txs)
                 for b in local_budgets:
@@ -821,7 +995,7 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.OK,
                     {
                         "ok": True,
-                        "message": f"Đã đồng bộ {len(local_txs)} giao dịch và {len(local_budgets)} hạn mức lên {cfg.get('storage_provider')}.",
+                        "message": f"Đã đồng bộ {len(local_wallets)} ví, {len(local_txs)} giao dịch và {len(local_budgets)} hạn mức lên {cfg.get('storage_provider')}.",
                     },
                 )
                 return
@@ -886,13 +1060,21 @@ class FinanceRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"ok": True, "deleted": deleted})
                 return
 
+            if path.startswith("/api/wallets/"):
+                wallet_id = urllib.parse.unquote(path[len("/api/wallets/") :])
+                _, storage = self._get_cfg_and_storage()
+                deleted = storage.delete_wallet(wallet_id)
+                self._send_json(HTTPStatus.OK, {"ok": True, "deleted": deleted, "wallets": storage.list_wallets()})
+                return
+
             if path == "/api/budgets":
                 month = (qs.get("month") or [""])[0].strip()
                 category = (qs.get("category") or [""])[0].strip()
+                wallet = (qs.get("wallet") or [""])[0].strip()
                 if not month or not category:
                     raise ValueError("Thiếu tham số month hoặc category.")
                 _, storage = self._get_cfg_and_storage()
-                deleted = storage.delete_budget(month, category)
+                deleted = storage.delete_budget(month, category, wallet=wallet)
                 self._send_json(HTTPStatus.OK, {"ok": True, "deleted": deleted})
                 return
 

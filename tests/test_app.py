@@ -444,6 +444,95 @@ class TestHTTPServerIntegration(unittest.TestCase):
             if old_env_pin is not None:
                 os.environ["FINAI_PIN"] = old_env_pin
 
+    def test_multi_wallet_crud_transfer_and_filtering(self) -> None:
+        # 1. Default starter wallets exist
+        status, raw, _ = self._req("GET", "/api/wallets")
+        self.assertEqual(status, 200)
+        wallets = json.loads(raw)["wallets"]
+        names = [w["name"] for w in wallets]
+        self.assertIn("Ví cá nhân", names)
+        self.assertIn("Ví gia đình", names)
+
+        # 2. Create a new wallet ("Quỹ du lịch" with 5,000,000 initial balance)
+        status, raw, _ = self._req(
+            "POST",
+            "/api/wallets",
+            {
+                "name": "Quỹ du lịch",
+                "icon": "✈️",
+                "color": "#06b6d4",
+                "initial_balance": 5000000,
+                "note": "Quỹ đi chơi cuối năm",
+            },
+        )
+        self.assertEqual(status, 200)
+        new_w = json.loads(raw)["wallet"]
+        self.assertEqual(new_w["name"], "Quỹ du lịch")
+
+        # 3. Transfer 2,000,000 from Ví cá nhân -> Ví gia đình
+        status, raw, _ = self._req(
+            "POST",
+            "/api/wallets/transfer",
+            {
+                "from_wallet": "Ví cá nhân",
+                "to_wallet": "Ví gia đình",
+                "amount": 2000000,
+                "date": "2026-12-02",
+                "note": "Đóng quỹ nhà",
+            },
+        )
+        self.assertEqual(status, 200)
+
+        # 4. Add expense in Ví gia đình & verify wallet-filtered dashboard + balances
+        status, _, _ = self._req(
+            "POST",
+            "/api/transactions",
+            {
+                "date": "2026-12-02",
+                "type": "expense",
+                "amount": 500000,
+                "category": "Ăn uống",
+                "wallet": "Ví gia đình",
+                "description": "Đi siêu thị cho gia đình",
+            },
+        )
+        self.assertEqual(status, 201)
+
+        # Per-wallet budget in Ví gia đình
+        status, _, _ = self._req(
+            "POST",
+            "/api/budgets",
+            {"month": "2026-12", "wallet": "Ví gia đình", "category": "Ăn uống", "amount": 2000000},
+        )
+        self.assertEqual(status, 200)
+
+        enc_w = urllib.parse.quote("Ví gia đình")
+        status, raw, _ = self._req("GET", f"/api/dashboard?month=2026-12&wallet={enc_w}")
+        self.assertEqual(status, 200)
+        dash = json.loads(raw)
+        self.assertEqual(dash["summary"]["total_income"], 2000000.0)
+        self.assertEqual(dash["summary"]["total_expense"], 500000.0)
+        self.assertEqual(len(dash["budgets"]), 1)
+        fam = next(w for w in dash["wallets"] if w["name"] == "Ví gia đình")
+        self.assertEqual(fam["balance"], 1500000.0)
+        trip = next(w for w in dash["wallets"] if w["name"] == "Quỹ du lịch")
+        self.assertEqual(trip["balance"], 5000000.0)
+
+        # 5. AI wallet classification helper
+        clean = ai_service.sanitize_ai_result(
+            {"transactions": [{"type": "expense", "amount": 300000, "category": "Mua sắm", "wallet": "ví gia đình", "description": "Mua sữa"}]},
+            source="text",
+            provider="gemini:gemini-4-hydrogen",
+            wallet_names=["Ví cá nhân", "Ví gia đình", "Quỹ du lịch"],
+            default_wallet="Ví cá nhân",
+        )
+        self.assertEqual(clean["transactions"][0]["wallet"], "Ví gia đình")
+
+        # 6. Delete custom wallet cleanly
+        status, raw, _ = self._req("DELETE", f"/api/wallets/{new_w['id']}")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)["deleted"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

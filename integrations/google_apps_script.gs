@@ -17,6 +17,7 @@ const SECRET_TOKEN = ""; // Nếu đặt chuỗi bí mật tại đây, hãy nh�
 
 const TX_SHEET = "Transactions";
 const BUDGET_SHEET = "Budgets";
+const WALLET_SHEET = "Wallets";
 
 const TX_HEADERS = [
   "id",
@@ -30,9 +31,16 @@ const TX_HEADERS = [
   "ai_provider",
   "note",
   "created_at",
+  "wallet",
 ];
 
-const BUDGET_HEADERS = ["id", "month", "category", "amount", "updated_at"];
+const BUDGET_HEADERS = ["id", "month", "category", "amount", "updated_at", "wallet"];
+const WALLET_HEADERS = ["id", "name", "icon", "color", "initial_balance", "note", "created_at"];
+
+const DEFAULT_WALLETS = [
+  ["vi-ca-nhan", "Ví cá nhân", "👤", "#4f46e5", 0, "Chi tiêu cá nhân hằng ngày", new Date().toISOString()],
+  ["vi-gia-dinh", "Ví gia đình", "🏠", "#10b981", 0, "Quỹ sinh hoạt gia đình", new Date().toISOString()],
+];
 
 function getOrCreateSheet(name, headers) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -103,10 +111,55 @@ function doPost(e) {
     if (action === "ping") {
       getOrCreateSheet(TX_SHEET, TX_HEADERS);
       getOrCreateSheet(BUDGET_SHEET, BUDGET_HEADERS);
+      const ws = getOrCreateSheet(WALLET_SHEET, WALLET_HEADERS);
+      if (ws.getLastRow() <= 1) {
+        DEFAULT_WALLETS.forEach((w) => ws.appendRow(w));
+      }
       return jsonOut({
         ok: true,
-        message: "Kết nối Google Sheets thành công! Tab Transactions & Budgets đã sẵn sàng.",
+        message: "Kết nối Google Sheets thành công! Tab Transactions, Budgets & Wallets đã sẵn sàng.",
       });
+    }
+
+    if (action === "list_wallets") {
+      const sheet = getOrCreateSheet(WALLET_SHEET, WALLET_HEADERS);
+      if (sheet.getLastRow() <= 1) {
+        DEFAULT_WALLETS.forEach((w) => sheet.appendRow(w));
+      }
+      const rows = sheetToObjects(sheet, WALLET_HEADERS);
+      return jsonOut({ ok: true, wallets: rows });
+    }
+
+    if (action === "upsert_wallet") {
+      const sheet = getOrCreateSheet(WALLET_SHEET, WALLET_HEADERS);
+      const w = payload.wallet;
+      const lastRow = sheet.getLastRow();
+      if (lastRow > 1) {
+        const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+        for (let i = 0; i < ids.length; i++) {
+          if (String(ids[i][0]) === String(w.id)) {
+            sheet.getRange(i + 2, 1, 1, WALLET_HEADERS.length).setValues([WALLET_HEADERS.map((h) => w[h] ?? "")]);
+            return jsonOut({ ok: true });
+          }
+        }
+      }
+      sheet.appendRow(WALLET_HEADERS.map((h) => w[h] ?? ""));
+      return jsonOut({ ok: true });
+    }
+
+    if (action === "delete_wallet") {
+      const sheet = getOrCreateSheet(WALLET_SHEET, WALLET_HEADERS);
+      const lastRow = sheet.getLastRow();
+      if (lastRow > 1) {
+        const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+        for (let i = ids.length - 1; i >= 0; i--) {
+          if (String(ids[i][0]) === String(payload.id)) {
+            sheet.deleteRow(i + 2);
+            return jsonOut({ ok: true, deleted: true });
+          }
+        }
+      }
+      return jsonOut({ ok: true, deleted: false });
     }
 
     if (action === "list_transactions") {

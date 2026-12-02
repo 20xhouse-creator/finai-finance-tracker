@@ -29,6 +29,25 @@ DEFAULT_CATEGORIES: list[dict[str, str]] = [
     {"id": "thu-khac", "name": "Thu nhập khác", "type": "income", "icon": "💰", "color": "#84cc16"},
 ]
 
+DEFAULT_WALLETS: list[dict[str, Any]] = [
+    {
+        "id": "vi-ca-nhan",
+        "name": "Ví cá nhân",
+        "icon": "👤",
+        "color": "#4f46e5",
+        "initial_balance": 0.0,
+        "note": "Chi tiêu & thu nhập cá nhân hằng ngày",
+    },
+    {
+        "id": "vi-gia-dinh",
+        "name": "Ví gia đình",
+        "icon": "🏠",
+        "color": "#10b981",
+        "initial_balance": 0.0,
+        "note": "Quỹ sinh hoạt chung, hóa đơn, mua sắm gia đình",
+    },
+]
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "ai_provider": "gemini",  # "gemini" | "openai"
     "gemini_api_key": "",

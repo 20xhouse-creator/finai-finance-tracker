@@ -32,10 +32,17 @@ class AIError(Exception):
     """Raised when an AI API call or response parsing fails."""
 
 
-def build_system_prompt(today_str: str | None = None, currency: str = "VND") -> str:
+def build_system_prompt(
+    today_str: str | None = None,
+    currency: str = "VND",
+    wallet_names: list[str] | None = None,
+    default_wallet: str = "Ví cá nhân",
+) -> str:
     today = today_str or _local_today_str()
     expense_cats = [c["name"] for c in DEFAULT_CATEGORIES if c["type"] == "expense"]
     income_cats = [c["name"] for c in DEFAULT_CATEGORIES if c["type"] == "income"]
+    wallets = wallet_names or ["Ví cá nhân", "Ví gia đình"]
+    def_w = default_wallet if default_wallet in wallets else wallets[0]
 
     return f"""Bạn là trợ lý kế toán cá nhân AI thông minh cho người dùng Việt Nam.
 Hôm nay là ngày: {today}. Đơn vị tiền tệ mặc định: {currency}.
@@ -46,18 +53,22 @@ Quy tắc quan trọng:
 1. Chỉ sử dụng danh mục thuộc danh sách chuẩn sau:
    - Danh mục CHI TIÊU (type = "expense"): {", ".join(expense_cats)}
    - Danh mục THU NHẬP (type = "income"): {", ".join(income_cats)}
-2. Chuyển đổi số tiền tiếng Việt chính xác thành số nguyên/số thực (không có dấu phẩy/chữ):
+2. Phân loại VÍ (trường "wallet"):
+   - Danh sách ví hiện có: {", ".join(wallets)}
+   - Nếu người dùng có nhắc đến tên ví/quỹ (VD: "ví gia đình", "quỹ gia đình", "tiền chung gia đình", "ví cá nhân", ...) -> chọn đúng tên ví khớp nhất trong danh sách trên.
+   - Nếu người dùng KHÔNG nhắc đến ví nào -> dùng mặc định "{def_w}".
+3. Chuyển đổi số tiền tiếng Việt chính xác thành số nguyên/số thực (không có dấu phẩy/chữ):
    - "50k", "50 nghìn", "50 ngàn" -> 50000
    - "1tr5", "1 triệu rưỡi", "1 củ rưỡi", "1.5tr" -> 1500000
    - "2 xị" -> 200000, "5 lít" -> 500000
    - Nếu hóa đơn ghi USD/ngoại tệ mà không quy đổi, giữ đúng số tiền gốc và ghi chú tiền tệ vào trường "note".
-3. Xử lý thời gian tương đối dựa trên hôm nay ({today}):
+4. Xử lý thời gian tương đối dựa trên hôm nay ({today}):
    - "hôm qua" -> trừ 1 ngày, "hôm kia" -> trừ 2 ngày, không nêu ngày -> dùng {today}.
    - Với hóa đơn/ảnh chuyển khoản: ưu tiên ngày in trên hóa đơn/biên lai (định dạng YYYY-MM-DD).
-4. Tách giao dịch hợp lý:
+5. Tách giao dịch hợp lý:
    - Nếu người dùng nói hoặc gõ nhiều khoản khác nhau (VD: "Ăn phở 55k, đổ xăng 100k, nhận lương 15tr") -> tách thành nhiều mục trong mảng "transactions".
    - Nếu là 1 ảnh hóa đơn siêu thị/nhà hàng/biên lai chuyển khoản -> tạo 1 giao dịch tổng với tổng số tiền thanh toán cuối cùng, ghi tên cửa hàng vào "merchant" và tóm tắt các món chính vào "note". (Chỉ tách nhiều giao dịch từ ảnh nếu người dùng yêu cầu rõ).
-5. BẮT BUỘC trả về JSON hợp lệ theo đúng cấu trúc sau (không thêm markdown thừa ngoài JSON):
+6. BẮT BUỘC trả về JSON hợp lệ theo đúng cấu trúc sau (không thêm markdown thừa ngoài JSON):
 {{
   "transcript": "Nội dung đã nghe/đọc được từ giọng nói hoặc ảnh (để trống nếu là nhập văn bản thuần)",
   "summary": "Tóm tắt ngắn gọn bằng tiếng Việt về kết quả bóc tách",
@@ -67,6 +78,7 @@ Quy tắc quan trọng:
       "type": "expense" | "income",
       "amount": 55000,
       "category": "Tên danh mục khớp chính xác danh sách trên",
+      "wallet": "{def_w}",
       "description": "Mô tả ngắn gọn rõ ràng (VD: Ăn sáng phở bò)",
       "merchant": "Tên cửa hàng/đối tác nếu có, không thì để chuỗi rỗng",
       "note": "Ghi chú thêm nếu có (VD: chi tiết món trên hóa đơn)",
@@ -113,10 +125,14 @@ def sanitize_ai_result(
     source: str,
     provider: str,
     today_str: str | None = None,
+    wallet_names: list[str] | None = None,
+    default_wallet: str = "Ví cá nhân",
 ) -> dict[str, Any]:
     today = today_str or _local_today_str()
     valid_expense = {c["name"] for c in DEFAULT_CATEGORIES if c["type"] == "expense"}
     valid_income = {c["name"] for c in DEFAULT_CATEGORIES if c["type"] == "income"}
+    wallets = wallet_names or ["Ví cá nhân", "Ví gia đình"]
+    def_w = default_wallet if default_wallet in wallets else wallets[0]
 
     raw_txs = parsed.get("transactions")
     if not isinstance(raw_txs, list):
@@ -157,6 +173,19 @@ def sanitize_ai_result(
         desc = str(item.get("description") or "").strip() or category
         merchant = str(item.get("merchant") or "").strip()
         note = str(item.get("note") or "").strip()
+
+        raw_wallet = str(item.get("wallet") or "").strip()
+        resolved_wallet = def_w
+        if raw_wallet:
+            if raw_wallet in wallets:
+                resolved_wallet = raw_wallet
+            else:
+                rw_low = raw_wallet.lower()
+                for w_cand in wallets:
+                    if rw_low in w_cand.lower() or w_cand.lower() in rw_low:
+                        resolved_wallet = w_cand
+                        break
+
         try:
             conf = float(item.get("confidence", 0.9))
             conf = max(0.0, min(1.0, conf))
@@ -169,6 +198,7 @@ def sanitize_ai_result(
                 "type": tx_type,
                 "amount": amount,
                 "category": category,
+                "wallet": resolved_wallet,
                 "description": desc,
                 "merchant": merchant,
                 "note": note,
@@ -272,6 +302,8 @@ def _call_gemini(
     media_base64: str = "",
     media_mime: str = "",
     today_str: str | None = None,
+    wallet_names: list[str] | None = None,
+    default_wallet: str = "Ví cá nhân",
 ) -> dict[str, Any]:
     api_key = str(config.get("gemini_api_key") or "").strip()
     if not api_key:
@@ -282,7 +314,12 @@ def _call_gemini(
         model = "gemini-4-hydrogen"
     currency = str(config.get("currency") or "VND")
     resolved_today = today_str or _local_today_str()
-    system_prompt = build_system_prompt(today_str=resolved_today, currency=currency)
+    system_prompt = build_system_prompt(
+        today_str=resolved_today,
+        currency=currency,
+        wallet_names=wallet_names,
+        default_wallet=default_wallet,
+    )
 
     parts: list[dict[str, Any]] = []
     if input_type == "text":
@@ -356,7 +393,14 @@ def _call_gemini(
     content_parts = candidates[0].get("content", {}).get("parts", [])
     raw_text = "".join(str(p.get("text") or "") for p in content_parts)
     parsed = extract_json_object(raw_text)
-    return sanitize_ai_result(parsed, source=input_type, provider=f"gemini:{used_model}", today_str=resolved_today)
+    return sanitize_ai_result(
+        parsed,
+        source=input_type,
+        provider=f"gemini:{used_model}",
+        today_str=resolved_today,
+        wallet_names=wallet_names,
+        default_wallet=default_wallet,
+    )
 
 
 def _transcribe_openai_whisper(
@@ -407,6 +451,8 @@ def _call_openai(
     media_base64: str = "",
     media_mime: str = "",
     today_str: str | None = None,
+    wallet_names: list[str] | None = None,
+    default_wallet: str = "Ví cá nhân",
 ) -> dict[str, Any]:
     api_key = str(config.get("openai_api_key") or "").strip()
     if not api_key:
@@ -416,7 +462,12 @@ def _call_openai(
     whisper_model = str(config.get("openai_whisper_model") or "whisper-1").strip()
     currency = str(config.get("currency") or "VND")
     resolved_today = today_str or _local_today_str()
-    system_prompt = build_system_prompt(today_str=resolved_today, currency=currency)
+    system_prompt = build_system_prompt(
+        today_str=resolved_today,
+        currency=currency,
+        wallet_names=wallet_names,
+        default_wallet=default_wallet,
+    )
 
     transcript_from_whisper = ""
     user_content: Any
@@ -477,7 +528,14 @@ def _call_openai(
     parsed = extract_json_object(raw_text)
     if transcript_from_whisper and not parsed.get("transcript"):
         parsed["transcript"] = transcript_from_whisper
-    return sanitize_ai_result(parsed, source=input_type, provider=f"openai:{model}", today_str=resolved_today)
+    return sanitize_ai_result(
+        parsed,
+        source=input_type,
+        provider=f"openai:{model}",
+        today_str=resolved_today,
+        wallet_names=wallet_names,
+        default_wallet=default_wallet,
+    )
 
 
 def parse_expense_with_ai(
@@ -488,6 +546,8 @@ def parse_expense_with_ai(
     media_mime: str = "",
     provider_override: str | None = None,
     today_str: str | None = None,
+    wallet_names: list[str] | None = None,
+    default_wallet: str = "Ví cá nhân",
 ) -> dict[str, Any]:
     provider = (provider_override or config.get("ai_provider") or "gemini").lower().strip()
     if input_type == "text" and not text.strip():
@@ -496,8 +556,26 @@ def parse_expense_with_ai(
         raise AIError("Thiếu dữ liệu tệp âm thanh hoặc hình ảnh.")
 
     if provider == "openai":
-        return _call_openai(config, input_type, text, media_base64, media_mime, today_str=today_str)
-    return _call_gemini(config, input_type, text, media_base64, media_mime, today_str=today_str)
+        return _call_openai(
+            config,
+            input_type,
+            text,
+            media_base64,
+            media_mime,
+            today_str=today_str,
+            wallet_names=wallet_names,
+            default_wallet=default_wallet,
+        )
+    return _call_gemini(
+        config,
+        input_type,
+        text,
+        media_base64,
+        media_mime,
+        today_str=today_str,
+        wallet_names=wallet_names,
+        default_wallet=default_wallet,
+    )
 
 
 def test_ai_connection(config: dict[str, Any], provider_override: str | None = None) -> dict[str, Any]:

@@ -388,6 +388,140 @@ textarea { resize: vertical; }
 }
 .chip-btn:hover { border-color: var(--primary); color: var(--primary); transform: translateY(-1px); }
 
+/* Wallets Strip & Switcher */
+.wallet-switcher-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wallet-select {
+  max-width: 155px;
+  font-weight: 600;
+}
+
+.wallets-section { margin-bottom: 18px; }
+.wallets-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.wallets-section-head h3 { margin: 0; font-size: 0.96rem; font-weight: 800; }
+.wallets-head-actions { display: flex; gap: 6px; }
+
+.wallets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+  gap: 12px;
+}
+
+.wallet-card {
+  position: relative;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 15px;
+  padding: 14px 16px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  box-shadow: var(--shadow);
+}
+.wallet-card:hover { transform: translateY(-2px); border-color: var(--primary); }
+.wallet-card.active {
+  border-color: var(--primary);
+  background: linear-gradient(135deg, var(--primary-soft), var(--surface));
+  box-shadow: 0 6px 20px rgba(79, 70, 229, 0.16);
+}
+.wallet-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.wallet-card-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 0.9rem;
+  min-width: 0;
+}
+.wallet-card-name span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wallet-card-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  font-size: 1rem;
+  flex-shrink: 0;
+}
+.wallet-card-bal {
+  font-size: 1.18rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin-bottom: 4px;
+}
+.wallet-card-meta {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+.wallet-edit-btn {
+  border: none;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+.wallet-edit-btn:hover { background: var(--primary-soft); color: var(--primary); }
+
+.wallet-card.add-new {
+  border-style: dashed;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--primary);
+  font-weight: 700;
+  font-size: 0.88rem;
+  min-height: 98px;
+  background: var(--surface-2);
+}
+
+.emoji-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.emoji-opt {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-2);
+  font-size: 1.15rem;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.emoji-opt.active, .emoji-opt:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  transform: scale(1.06);
+}
+
 /* KPI Grid */
 .kpi-grid {
   display: grid;
@@ -821,7 +955,8 @@ textarea { resize: vertical; }
   vertical-align: middle;
 }
 .tx-table td:first-child,
-.tx-table td:nth-child(5) { white-space: nowrap; }
+.tx-table td:nth-child(2),
+.tx-table td:nth-child(6) { white-space: nowrap; }
 .tx-table tr:hover td { background: var(--surface-2); }
 
 .pill {
@@ -1014,12 +1149,14 @@ textarea { resize: vertical; }
 }
 
 @media (max-width: 480px) {
-  .topbar { padding: 10px 10px; gap: 6px; }
-  .topbar-right { gap: 6px; }
+  .topbar { padding: 10px 10px; gap: 6px; flex-wrap: wrap; }
+  .topbar-right { gap: 6px; flex-wrap: wrap; }
+  .wallet-select { max-width: 120px; font-size: 0.78rem; padding: 5px 6px; }
   .month-picker input[type="month"] { font-size: 0.76rem; padding: 4px 2px; max-width: 112px; }
   .month-picker .icon-btn { width: 24px; height: 28px; }
   .icon-btn { width: 30px; height: 30px; }
   #btn-quick-ai { padding: 7px 10px; }
+  .wallets-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* PIN Lock Overlay */

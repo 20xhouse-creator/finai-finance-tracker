@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from config import SQLITE_PATH, ensure_data_dir
+from config import DEFAULT_WALLETS, SQLITE_PATH, ensure_data_dir
 
 APP_TZ = timezone(timedelta(hours=int(os.environ.get("FINAI_TZ_OFFSET", "7"))))
 
@@ -112,6 +112,7 @@ def normalize_transaction(raw: dict[str, Any]) -> dict[str, Any]:
         source = "manual"
     ai_provider = str(raw.get("ai_provider") or "").strip()
     note = str(raw.get("note") or "").strip()
+    wallet = str(raw.get("wallet") or "Ví cá nhân").strip() or "Ví cá nhân"
     created_at = str(raw.get("created_at") or _now_iso())
 
     return {
@@ -125,6 +126,7 @@ def normalize_transaction(raw: dict[str, Any]) -> dict[str, Any]:
         "source": source,
         "ai_provider": ai_provider,
         "note": note,
+        "wallet": wallet,
         "created_at": created_at,
     }
 
@@ -132,19 +134,46 @@ def normalize_transaction(raw: dict[str, Any]) -> dict[str, Any]:
 def normalize_budget(raw: dict[str, Any]) -> dict[str, Any]:
     month = _parse_date_or_month(raw.get("month"), want_month=True)
     category = str(raw.get("category") or "__TOTAL__").strip()
+    wallet = str(raw.get("wallet") or "").strip()  # "" = all wallets
     try:
         amount = round(float(raw.get("amount", 0)), 2)
     except (TypeError, ValueError):
         amount = 0.0
     if amount < 0:
         amount = 0.0
-    budget_id = str(raw.get("id") or f"{month}::{category}")
+    budget_id = str(raw.get("id") or (f"{month}::{wallet}::{category}" if wallet else f"{month}::{category}"))
     return {
         "id": budget_id,
         "month": month,
+        "wallet": wallet,
         "category": category,
         "amount": amount,
         "updated_at": str(raw.get("updated_at") or _now_iso()),
+    }
+
+
+def normalize_wallet(raw: dict[str, Any]) -> dict[str, Any]:
+    name = str(raw.get("name") or "").strip()
+    if not name:
+        raise StorageError("Tên ví không được để trống.")
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    wallet_id = str(raw.get("id") or slug or uuid.uuid4().hex[:10])
+    icon = str(raw.get("icon") or "👛").strip() or "👛"
+    color = str(raw.get("color") or "#4f46e5").strip() or "#4f46e5"
+    try:
+        initial_balance = round(float(raw.get("initial_balance", 0) or 0), 2)
+    except (TypeError, ValueError):
+        initial_balance = 0.0
+    note = str(raw.get("note") or "").strip()
+    created_at = str(raw.get("created_at") or _now_iso())
+    return {
+        "id": wallet_id,
+        "name": name,
+        "icon": icon,
+        "color": color,
+        "initial_balance": initial_balance,
+        "note": note,
+        "created_at": created_at,
     }
 
 
@@ -169,7 +198,16 @@ class BaseStorage:
     def upsert_budget(self, budget: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError
 
-    def delete_budget(self, month: str, category: str) -> bool:
+    def delete_budget(self, month: str, category: str, wallet: str = "") -> bool:
+        raise NotImplementedError
+
+    def list_wallets(self) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def upsert_wallet(self, wallet: dict[str, Any]) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def delete_wallet(self, wallet_id: str) -> bool:
         raise NotImplementedError
 
     def test_connection(self) -> dict[str, Any]:
@@ -209,22 +247,79 @@ class SQLiteStorage(BaseStorage):
                     source TEXT DEFAULT 'manual',
                     ai_provider TEXT DEFAULT '',
                     note TEXT DEFAULT '',
+                    wallet TEXT DEFAULT 'Ví cá nhân',
                     created_at TEXT NOT NULL
                 )
                 """
             )
+            # Safe schema migration for existing SQLite databases
+            tx_cols = {row["name"] for row in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+            if "wallet" not in tx_cols:
+                conn.execute("ALTER TABLE transactions ADD COLUMN wallet TEXT DEFAULT 'Ví cá nhân'")
+                conn.execute("UPDATE transactions SET wallet = 'Ví cá nhân' WHERE wallet IS NULL OR wallet = ''")
+
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS budgets (
                     id TEXT PRIMARY KEY,
                     month TEXT NOT NULL,
+                    wallet TEXT DEFAULT '',
                     category TEXT NOT NULL,
                     amount REAL NOT NULL,
                     updated_at TEXT NOT NULL,
-                    UNIQUE(month, category)
+                    UNIQUE(month, wallet, category)
                 )
                 """
             )
+            b_cols = {row["name"] for row in conn.execute("PRAGMA table_info(budgets)").fetchall()}
+            if "wallet" not in b_cols:
+                # Migrate legacy budgets table (which had UNIQUE(month, category)) to support per-wallet budgets
+                conn.execute("ALTER TABLE budgets RENAME TO budgets_legacy")
+                conn.execute(
+                    """
+                    CREATE TABLE budgets (
+                        id TEXT PRIMARY KEY,
+                        month TEXT NOT NULL,
+                        wallet TEXT DEFAULT '',
+                        category TEXT NOT NULL,
+                        amount REAL NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(month, wallet, category)
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO budgets (id, month, wallet, category, amount, updated_at)
+                    SELECT id, month, '', category, amount, updated_at FROM budgets_legacy
+                    """
+                )
+                conn.execute("DROP TABLE budgets_legacy")
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS wallets (
+                    id TEXT PRIMARY KEY,
+                    name TEXT UNIQUE NOT NULL,
+                    icon TEXT DEFAULT '👛',
+                    color TEXT DEFAULT '#4f46e5',
+                    initial_balance REAL DEFAULT 0,
+                    note TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            w_count = conn.execute("SELECT COUNT(*) FROM wallets").fetchone()[0]
+            if w_count == 0:
+                now = _now_iso()
+                conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO wallets (id, name, icon, color, initial_balance, note, created_at)
+                    VALUES (:id, :name, :icon, :color, :initial_balance, :note, :created_at)
+                    """,
+                    [{**w, "created_at": now} for w in DEFAULT_WALLETS],
+                )
+
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_budget_month ON budgets(month)")
 
@@ -239,7 +334,7 @@ class SQLiteStorage(BaseStorage):
                 rows = conn.execute(
                     "SELECT * FROM transactions ORDER BY date DESC, created_at DESC"
                 ).fetchall()
-        return [dict(r) for r in rows]
+        return [normalize_transaction(dict(r)) for r in rows]
 
     def add_transactions(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         saved = [normalize_transaction(item) for item in items]
@@ -247,8 +342,8 @@ class SQLiteStorage(BaseStorage):
             conn.executemany(
                 """
                 INSERT OR REPLACE INTO transactions
-                (id, date, type, amount, category, description, merchant, source, ai_provider, note, created_at)
-                VALUES (:id, :date, :type, :amount, :category, :description, :merchant, :source, :ai_provider, :note, :created_at)
+                (id, date, type, amount, category, description, merchant, source, ai_provider, note, wallet, created_at)
+                VALUES (:id, :date, :type, :amount, :category, :description, :merchant, :source, :ai_provider, :note, :wallet, :created_at)
                 """,
                 saved,
             )
@@ -268,7 +363,7 @@ class SQLiteStorage(BaseStorage):
                 UPDATE transactions
                 SET date=:date, type=:type, amount=:amount, category=:category,
                     description=:description, merchant=:merchant, source=:source,
-                    ai_provider=:ai_provider, note=:note
+                    ai_provider=:ai_provider, note=:note, wallet=:wallet
                 WHERE id=:id
                 """,
                 normalized,
@@ -289,16 +384,16 @@ class SQLiteStorage(BaseStorage):
                 ).fetchall()
             else:
                 rows = conn.execute("SELECT * FROM budgets ORDER BY month DESC, category ASC").fetchall()
-        return [dict(r) for r in rows]
+        return [normalize_budget(dict(r)) for r in rows]
 
     def upsert_budget(self, budget: dict[str, Any]) -> dict[str, Any]:
         norm = normalize_budget(budget)
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO budgets (id, month, category, amount, updated_at)
-                VALUES (:id, :month, :category, :amount, :updated_at)
-                ON CONFLICT(month, category) DO UPDATE SET
+                INSERT INTO budgets (id, month, wallet, category, amount, updated_at)
+                VALUES (:id, :month, :wallet, :category, :amount, :updated_at)
+                ON CONFLICT(month, wallet, category) DO UPDATE SET
                     amount = excluded.amount,
                     updated_at = excluded.updated_at
                 """,
@@ -306,12 +401,64 @@ class SQLiteStorage(BaseStorage):
             )
         return norm
 
-    def delete_budget(self, month: str, category: str) -> bool:
+    def delete_budget(self, month: str, category: str, wallet: str = "") -> bool:
         with self._connect() as conn:
             cur = conn.execute(
-                "DELETE FROM budgets WHERE month = ? AND category = ?",
-                (month, category),
+                "DELETE FROM budgets WHERE month = ? AND wallet = ? AND category = ?",
+                (month, wallet or "", category),
             )
+        return cur.rowcount > 0
+
+    def list_wallets(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM wallets ORDER BY created_at ASC, name ASC").fetchall()
+        return [normalize_wallet(dict(r)) for r in rows]
+
+    def upsert_wallet(self, wallet: dict[str, Any]) -> dict[str, Any]:
+        norm = normalize_wallet(wallet)
+        with self._connect() as conn:
+            existing = conn.execute("SELECT * FROM wallets WHERE id = ?", (norm["id"],)).fetchone()
+            old_name = existing["name"] if existing else None
+            # Check duplicate name on a different wallet id
+            dup = conn.execute(
+                "SELECT id FROM wallets WHERE lower(name) = lower(?) AND id != ?",
+                (norm["name"], norm["id"]),
+            ).fetchone()
+            if dup:
+                raise StorageError(f"Ví '{norm['name']}' đã tồn tại.")
+
+            conn.execute(
+                """
+                INSERT INTO wallets (id, name, icon, color, initial_balance, note, created_at)
+                VALUES (:id, :name, :icon, :color, :initial_balance, :note, :created_at)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    icon = excluded.icon,
+                    color = excluded.color,
+                    initial_balance = excluded.initial_balance,
+                    note = excluded.note
+                """,
+                norm,
+            )
+            # If wallet was renamed, keep transactions & budgets linked cleanly
+            if old_name and old_name != norm["name"]:
+                conn.execute("UPDATE transactions SET wallet = ? WHERE wallet = ?", (norm["name"], old_name))
+                conn.execute("UPDATE budgets SET wallet = ? WHERE wallet = ?", (norm["name"], old_name))
+        return norm
+
+    def delete_wallet(self, wallet_id: str) -> bool:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM wallets").fetchall()
+            if len(rows) <= 1:
+                raise StorageError("Cần giữ lại ít nhất 1 ví.")
+            target = next((r for r in rows if r["id"] == wallet_id), None)
+            if not target:
+                return False
+            fallback = next((r for r in rows if r["id"] != wallet_id), None)
+            fallback_name = fallback["name"] if fallback else "Ví cá nhân"
+            conn.execute("UPDATE transactions SET wallet = ? WHERE wallet = ?", (fallback_name, target["name"]))
+            conn.execute("DELETE FROM budgets WHERE wallet = ?", (target["name"],))
+            cur = conn.execute("DELETE FROM wallets WHERE id = ?", (wallet_id,))
         return cur.rowcount > 0
 
     def test_connection(self) -> dict[str, Any]:
@@ -422,8 +569,35 @@ class GoogleSheetsStorage(BaseStorage):
         clear_storage_cache()
         return norm
 
-    def delete_budget(self, month: str, category: str) -> bool:
-        res = self._call("delete_budget", {"month": month, "category": category})
+    def delete_budget(self, month: str, category: str, wallet: str = "") -> bool:
+        res = self._call("delete_budget", {"month": month, "category": category, "wallet": wallet or ""})
+        clear_storage_cache()
+        return bool(res.get("deleted", True))
+
+    def list_wallets(self) -> list[dict[str, Any]]:
+        cache_key = f"gs:{self.webapp_url}:wallets:all"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return list(cached)
+        try:
+            res = self._call("list_wallets", {})
+            rows = [normalize_wallet(w) for w in res.get("wallets", [])]
+            if not rows:
+                rows = [normalize_wallet(w) for w in DEFAULT_WALLETS]
+            _cache_set(cache_key, rows)
+            return list(rows)
+        except StorageError:
+            # Backward compatibility if user hasn't updated Google Apps Script yet
+            return [normalize_wallet(w) for w in DEFAULT_WALLETS]
+
+    def upsert_wallet(self, wallet: dict[str, Any]) -> dict[str, Any]:
+        norm = normalize_wallet(wallet)
+        self._call("upsert_wallet", {"wallet": norm})
+        clear_storage_cache()
+        return norm
+
+    def delete_wallet(self, wallet_id: str) -> bool:
+        res = self._call("delete_wallet", {"id": wallet_id})
         clear_storage_cache()
         return bool(res.get("deleted", True))
 
@@ -543,10 +717,46 @@ class SupabaseStorage(BaseStorage):
         clear_storage_cache()
         return norm
 
-    def delete_budget(self, month: str, category: str) -> bool:
+    def delete_budget(self, month: str, category: str, wallet: str = "") -> bool:
         enc_m = urllib.parse.quote(month, safe="")
         enc_c = urllib.parse.quote(category, safe="")
-        self._request("DELETE", f"budgets?month=eq.{enc_m}&category=eq.{enc_c}")
+        q = f"budgets?month=eq.{enc_m}&category=eq.{enc_c}"
+        if wallet:
+            enc_w = urllib.parse.quote(wallet, safe="")
+            q += f"&wallet=eq.{enc_w}"
+        self._request("DELETE", q)
+        clear_storage_cache()
+        return True
+
+    def list_wallets(self) -> list[dict[str, Any]]:
+        cache_key = f"sb:{self.base_url}:wallets:all"
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return list(cached)
+        try:
+            rows = self._request("GET", "wallets?select=*&order=created_at.asc,name.asc") or []
+            parsed = [normalize_wallet(r) for r in rows]
+            if not parsed:
+                parsed = [normalize_wallet(w) for w in DEFAULT_WALLETS]
+            _cache_set(cache_key, parsed)
+            return list(parsed)
+        except StorageError:
+            return [normalize_wallet(w) for w in DEFAULT_WALLETS]
+
+    def upsert_wallet(self, wallet: dict[str, Any]) -> dict[str, Any]:
+        norm = normalize_wallet(wallet)
+        self._request(
+            "POST",
+            "wallets?on_conflict=id",
+            payload=[norm],
+            extra_headers={"Prefer": "resolution=merge-duplicates,return=representation"},
+        )
+        clear_storage_cache()
+        return norm
+
+    def delete_wallet(self, wallet_id: str) -> bool:
+        enc_id = urllib.parse.quote(wallet_id, safe="")
+        self._request("DELETE", f"wallets?id=eq.{enc_id}")
         clear_storage_cache()
         return True
 

@@ -69,6 +69,12 @@
         </div>
 
         <div class="topbar-right">
+          <div class="wallet-switcher-wrap">
+            <select id="wallet-switcher" class="select-sm wallet-select" aria-label="Chọn ví">
+              <option value="">🌐 Tất cả ví</option>
+            </select>
+            <button id="btn-open-wallet-modal" class="btn btn-ghost btn-sm" type="button" title="Thêm hoặc quản lý ví">+ Ví</button>
+          </div>
           <div class="month-picker">
             <button id="btn-prev-month" class="icon-btn" title="Tháng trước">◀</button>
             <input type="month" id="month-input" aria-label="Chọn tháng" />
@@ -107,6 +113,18 @@
         <section id="view-dashboard" class="view active">
           <!-- Budget Alerts -->
           <div id="dashboard-alerts" class="alerts-stack hidden"></div>
+
+          <!-- Wallets Strip -->
+          <div class="wallets-section">
+            <div class="wallets-section-head">
+              <h3>👛 Danh sách Ví của bạn</h3>
+              <div class="wallets-head-actions">
+                <button id="btn-open-transfer" class="btn btn-ghost btn-xs" type="button">🔄 Chuyển tiền</button>
+                <button id="btn-dash-add-wallet" class="btn btn-primary btn-xs" type="button">+ Thêm ví</button>
+              </div>
+            </div>
+            <div id="dashboard-wallets-grid" class="wallets-grid"></div>
+          </div>
 
           <!-- Quick Launch AI Strip -->
           <div class="card quick-ai-strip">
@@ -208,6 +226,9 @@
               </div>
 
               <div class="ai-controls">
+                <select id="ai-default-wallet" class="select-sm" title="Ví mặc định khi nhập (AI vẫn tự đổi nếu bạn nói tên ví khác)">
+                  <option value="Ví cá nhân">👤 Ví cá nhân</option>
+                </select>
                 <select id="ai-provider-override" class="select-sm" title="Chọn AI xử lý">
                   <option value="gemini">Gemini API</option>
                   <option value="openai">OpenAI (ChatGPT)</option>
@@ -230,7 +251,7 @@
               <div class="example-chips">
                 <span class="muted text-xs">Gợi ý nhanh:</span>
                 <button class="example-chip" type="button" data-sample="Sáng ăn bún bò 55k, uống trà sữa 45k, gửi xe 10k">🍜 Ăn uống + gửi xe</button>
-                <button class="example-chip" type="button" data-sample="Đổ xăng 120k, đi siêu thị WinMart hết 680k hôm qua">🛒 Siêu thị & xăng</button>
+                <button class="example-chip" type="button" data-sample="Đi siêu thị WinMart hết 680k bằng ví gia đình">🏠 Chi ví gia đình</button>
                 <button class="example-chip" type="button" data-sample="Nhận lương tháng 18 triệu, đóng tiền nhà 5tr5 và tiền điện 850k">💼 Lương & hóa đơn</button>
               </div>
               <div class="panel-actions">
@@ -360,6 +381,9 @@
             <div class="toolbar">
               <div class="toolbar-filters">
                 <input type="search" id="tx-search" placeholder="Tìm mô tả, cửa hàng, ghi chú..." />
+                <select id="tx-filter-wallet">
+                  <option value="">🌐 Tất cả ví</option>
+                </select>
                 <select id="tx-filter-type">
                   <option value="">Tất cả loại</option>
                   <option value="expense">Chi tiêu</option>
@@ -395,6 +419,7 @@
                 <thead>
                   <tr>
                     <th>Ngày</th>
+                    <th>Ví</th>
                     <th>Danh mục</th>
                     <th>Mô tả & Cửa hàng</th>
                     <th>Nguồn</th>
@@ -420,7 +445,7 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h3>Thiết lập hạn mức ngân sách tháng <span id="budget-month-label"></span></h3>
+                <h3>Thiết lập hạn mức ngân sách tháng <span id="budget-month-label"></span> <span id="budget-wallet-badge" class="pill muted"></span></h3>
                 <div class="muted text-sm">Hệ thống sẽ cảnh báo khi chi tiêu đạt ngưỡng cảnh báo hoặc vượt 100%.</div>
               </div>
               <button id="btn-copy-prev-budget" class="btn btn-ghost btn-sm">📋 Chép từ tháng trước</button>
@@ -715,11 +740,8 @@
         <input type="hidden" id="m-id" />
         <div class="form-row-2">
           <div class="form-group">
-            <label class="field-label">Loại giao dịch</label>
-            <select id="m-type">
-              <option value="expense">Chi tiêu</option>
-              <option value="income">Thu nhập</option>
-            </select>
+            <label class="field-label">Ví</label>
+            <select id="m-wallet" required></select>
           </div>
           <div class="form-group">
             <label class="field-label">Ngày</label>
@@ -728,17 +750,26 @@
         </div>
         <div class="form-row-2">
           <div class="form-group">
+            <label class="field-label">Loại giao dịch</label>
+            <select id="m-type">
+              <option value="expense">Chi tiêu</option>
+              <option value="income">Thu nhập</option>
+            </select>
+          </div>
+          <div class="form-group">
             <label class="field-label">Danh mục</label>
             <select id="m-category" required></select>
           </div>
+        </div>
+        <div class="form-row-2">
           <div class="form-group">
             <label class="field-label">Số tiền (VNĐ)</label>
             <input type="number" id="m-amount" min="0" step="any" required />
           </div>
-        </div>
-        <div class="form-group">
-          <label class="field-label">Mô tả</label>
-          <input type="text" id="m-description" placeholder="VD: Ăn trưa cơm tấm" required />
+          <div class="form-group">
+            <label class="field-label">Mô tả</label>
+            <input type="text" id="m-description" placeholder="VD: Ăn trưa cơm tấm" required />
+          </div>
         </div>
         <div class="form-row-2">
           <div class="form-group">
@@ -753,6 +784,100 @@
         <div class="modal-actions">
           <button type="button" id="tx-modal-cancel" class="btn btn-ghost">Hủy</button>
           <button type="submit" class="btn btn-primary">💾 Lưu giao dịch</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Wallet Create / Edit / Transfer Modal -->
+  <div id="wallet-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="wallet-modal-backdrop"></div>
+    <div class="modal-dialog card">
+      <div class="card-header">
+        <h3 id="wallet-modal-title">Quản lý Ví</h3>
+        <button id="wallet-modal-close" class="icon-btn" type="button">✕</button>
+      </div>
+
+      <div class="mode-tabs" style="margin-bottom:14px">
+        <button type="button" class="mode-tab active" data-wtab="create">👛 Tạo / Sửa ví</button>
+        <button type="button" class="mode-tab" data-wtab="transfer">🔄 Chuyển tiền giữa ví</button>
+      </div>
+
+      <!-- Tab 1: Create / Edit Wallet -->
+      <form id="wallet-form" class="modal-form">
+        <input type="hidden" id="w-id" />
+        <div class="form-group">
+          <label class="field-label">Tên ví (VD: Ví gia đình, Ví cá nhân, Quỹ tiết kiệm...)</label>
+          <input type="text" id="w-name" placeholder="Nhập tên ví mới..." required maxlength="40" />
+        </div>
+        <div class="form-group">
+          <label class="field-label">Biểu tượng</label>
+          <div class="emoji-picker" id="w-emoji-picker">
+            <button type="button" class="emoji-opt active" data-emoji="👛">👛</button>
+            <button type="button" class="emoji-opt" data-emoji="👤">👤</button>
+            <button type="button" class="emoji-opt" data-emoji="🏠">🏠</button>
+            <button type="button" class="emoji-opt" data-emoji="💰">💰</button>
+            <button type="button" class="emoji-opt" data-emoji="💳">💳</button>
+            <button type="button" class="emoji-opt" data-emoji="🏦">🏦</button>
+            <button type="button" class="emoji-opt" data-emoji="💼">💼</button>
+            <button type="button" class="emoji-opt" data-emoji="✈️">✈️</button>
+            <button type="button" class="emoji-opt" data-emoji="👶">👶</button>
+            <button type="button" class="emoji-opt" data-emoji="🎓">🎓</button>
+          </div>
+          <input type="hidden" id="w-icon" value="👛" />
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label">Màu sắc</label>
+            <input type="color" id="w-color" value="#4f46e5" style="height:42px;padding:4px" />
+          </div>
+          <div class="form-group">
+            <label class="field-label">Số dư ban đầu (VD: 5tr, 0)</label>
+            <input type="text" id="w-balance" inputmode="decimal" placeholder="0" value="0" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="field-label">Ghi chú</label>
+          <input type="text" id="w-note" placeholder="Tùy chọn (VD: Quỹ chung 2 vợ chồng)" />
+        </div>
+        <div class="modal-actions" style="justify-content:space-between">
+          <button type="button" id="btn-delete-wallet" class="btn btn-danger btn-sm hidden">🗑️ Xóa ví</button>
+          <div style="display:flex;gap:8px;margin-left:auto">
+            <button type="button" id="wallet-modal-cancel" class="btn btn-ghost">Hủy</button>
+            <button type="submit" id="btn-save-wallet" class="btn btn-primary">💾 Lưu ví</button>
+          </div>
+        </div>
+      </form>
+
+      <!-- Tab 2: Transfer between wallets -->
+      <form id="transfer-form" class="modal-form hidden">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label">Từ ví nguồn</label>
+            <select id="tr-from" required></select>
+          </div>
+          <div class="form-group">
+            <label class="field-label">Sang ví đích</label>
+            <select id="tr-to" required></select>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label">Số tiền chuyển (VD: 5tr, 500k)</label>
+            <input type="text" id="tr-amount" inputmode="decimal" placeholder="VD: 2000000 hoặc 2tr" required />
+          </div>
+          <div class="form-group">
+            <label class="field-label">Ngày chuyển</label>
+            <input type="date" id="tr-date" required />
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="field-label">Ghi chú</label>
+          <input type="text" id="tr-note" placeholder="VD: Đóng quỹ sinh hoạt gia đình tháng này" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="transfer-cancel" class="btn btn-ghost">Hủy</button>
+          <button type="submit" id="btn-submit-transfer" class="btn btn-primary">🔄 Xác nhận chuyển tiền</button>
         </div>
       </form>
     </div>

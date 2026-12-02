@@ -29,9 +29,11 @@ function parseVndInput(raw) {
 const state = {
   view: "dashboard",
   month: getLocalMonth(),
+  wallet: "", // "" = Tất cả ví, or specific wallet name (e.g. "Ví gia đình")
   trendMode: "daily",
   config: null,
   categories: [],
+  wallets: [],
   dashboard: null,
   transactions: [],
   integrations: { google_apps_script: "", supabase_schema: "", loaded: false },
@@ -192,6 +194,69 @@ function toggleTheme() {
   if (state.dashboard) renderCharts(state.dashboard);
 }
 
+function getWalletMeta(name) {
+  const n = name || "Ví cá nhân";
+  return (
+    state.wallets.find((w) => w.name === n) || {
+      name: n,
+      icon: "👛",
+      color: "#4f46e5",
+    }
+  );
+}
+
+function setActiveWallet(walletName) {
+  state.wallet = walletName || "";
+  $("#wallet-switcher").value = state.wallet;
+  $("#tx-filter-wallet").value = state.wallet;
+  if (state.wallet && $("#ai-default-wallet")) {
+    const exists = state.wallets.some((w) => w.name === state.wallet);
+    if (exists) $("#ai-default-wallet").value = state.wallet;
+  }
+  refreshCurrentView();
+}
+
+function populateWalletSelects() {
+  const list = state.wallets || [];
+  const allOpt = `<option value="">🌐 Tất cả ví</option>`;
+  const opts = list
+    .map((w) => `<option value="${escapeHtml(w.name)}">${w.icon} ${escapeHtml(w.name)}</option>`)
+    .join("");
+
+  const switcher = $("#wallet-switcher");
+  switcher.innerHTML = allOpt + opts;
+  switcher.value = state.wallet;
+
+  const txFilter = $("#tx-filter-wallet");
+  txFilter.innerHTML = allOpt + opts;
+  txFilter.value = state.wallet;
+
+  const aiWallet = $("#ai-default-wallet");
+  const prevAi = aiWallet.value;
+  aiWallet.innerHTML = opts || `<option value="Ví cá nhân">👤 Ví cá nhân</option>`;
+  if (state.wallet && list.some((w) => w.name === state.wallet)) {
+    aiWallet.value = state.wallet;
+  } else if (prevAi && list.some((w) => w.name === prevAi)) {
+    aiWallet.value = prevAi;
+  }
+
+  const mWallet = $("#m-wallet");
+  if (mWallet) {
+    mWallet.innerHTML = opts || `<option value="Ví cá nhân">👤 Ví cá nhân</option>`;
+  }
+
+  const trFrom = $("#tr-from");
+  const trTo = $("#tr-to");
+  if (trFrom && trTo) {
+    trFrom.innerHTML = opts;
+    trTo.innerHTML = opts;
+    if (list.length >= 2) {
+      trFrom.value = list[0].name;
+      trTo.value = list[1].name;
+    }
+  }
+}
+
 /* ==================== CONFIG & STATUS ==================== */
 
 async function ensureIntegrationsLoaded() {
@@ -205,12 +270,15 @@ async function ensureIntegrationsLoaded() {
 }
 
 async function loadBootstrap() {
-  const res = await api(`/api/bootstrap?month=${encodeURIComponent(state.month)}`);
+  const q = `month=${encodeURIComponent(state.month)}&wallet=${encodeURIComponent(state.wallet)}`;
+  const res = await api(`/api/bootstrap?${q}`);
   state.config = res.config;
   state.categories = res.categories;
+  state.wallets = res.wallets || res.dashboard?.wallets || [];
   state.dashboard = res.dashboard;
 
   populateCategorySelects();
+  populateWalletSelects();
   updateStatusBadges();
   renderSettingsForm();
   if (res.dashboard) {
@@ -607,8 +675,13 @@ async function unlockWithBiometric() {
 
 async function loadDashboard() {
   try {
-    const data = await api(`/api/dashboard?month=${encodeURIComponent(state.month)}`);
+    const q = `month=${encodeURIComponent(state.month)}&wallet=${encodeURIComponent(state.wallet)}`;
+    const data = await api(`/api/dashboard?${q}`);
     state.dashboard = data;
+    if (data.wallets) {
+      state.wallets = data.wallets;
+      populateWalletSelects();
+    }
     renderDashboard(data);
     renderBudgetsView(data);
   } catch (err) {
@@ -616,7 +689,57 @@ async function loadDashboard() {
   }
 }
 
+function renderWalletsGrid(data) {
+  const grid = $("#dashboard-wallets-grid");
+  if (!grid) return;
+  const wallets = data.wallets || state.wallets || [];
+  const totalBal = data.summary?.total_wallet_balance ?? wallets.reduce((a, w) => a + Number(w.balance || 0), 0);
+
+  const allCard = `
+    <div class="wallet-card ${state.wallet === "" ? "active" : ""}" data-select-wallet="">
+      <div class="wallet-card-top">
+        <div class="wallet-card-name">
+          <span class="wallet-card-icon" style="background:rgba(79,70,229,0.14)">🌐</span>
+          <span>Tất cả ví (${wallets.length})</span>
+        </div>
+      </div>
+      <div class="wallet-card-bal ${totalBal >= 0 ? "income" : "expense"}">${formatVND(totalBal)}</div>
+      <div class="wallet-card-meta"><span>Tổng tài sản các ví</span></div>
+    </div>`;
+
+  const wCards = wallets
+    .map((w) => {
+      const isAct = state.wallet === w.name;
+      const bal = Number(w.balance || 0);
+      return `
+        <div class="wallet-card ${isAct ? "active" : ""}" data-select-wallet="${escapeHtml(w.name)}">
+          <div class="wallet-card-top">
+            <div class="wallet-card-name">
+              <span class="wallet-card-icon" style="background:${w.color}22">${w.icon}</span>
+              <span>${escapeHtml(w.name)}</span>
+            </div>
+            <button type="button" class="wallet-edit-btn" data-edit-wallet="${escapeHtml(w.id)}" title="Sửa ví">✏️</button>
+          </div>
+          <div class="wallet-card-bal ${bal >= 0 ? "" : "expense"}">${formatVND(bal)}</div>
+          <div class="wallet-card-meta">
+            <span class="amount-income">+${formatVND(w.month_income || 0)}</span>
+            <span class="amount-expense">-${formatVND(w.month_expense || 0)}</span>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  const addCard = `
+    <div class="wallet-card add-new" id="btn-card-add-wallet">
+      <span style="font-size:1.4rem">＋</span>
+      <span>Thêm ví mới</span>
+    </div>`;
+
+  grid.innerHTML = allCard + wCards + addCard;
+}
+
 function renderDashboard(data) {
+  renderWalletsGrid(data);
   const s = data.summary;
   $("#kpi-income").textContent = formatVND(s.total_income);
   $("#kpi-expense").textContent = formatVND(s.total_expense);
@@ -814,7 +937,7 @@ function renderRecentList(items) {
             <div class="cat-avatar" style="background:${meta.color}22">${meta.icon}</div>
             <div style="min-width:0">
               <div class="recent-title">${escapeHtml(tx.description || tx.category)}</div>
-              <div class="recent-meta">${escapeHtml(tx.date)} • ${escapeHtml(tx.category)} • ${SOURCE_LABELS[tx.source] || ""}</div>
+              <div class="recent-meta">${escapeHtml(tx.date)} • ${escapeHtml(tx.wallet || "Ví cá nhân")} • ${escapeHtml(tx.category)} • ${SOURCE_LABELS[tx.source] || ""}</div>
             </div>
           </div>
           <div class="${isInc ? "amount-income" : "amount-expense"}">
@@ -851,6 +974,15 @@ function renderMiniBudgets(budgets) {
 
 function renderBudgetsView(data) {
   $("#budget-month-label").textContent = data.month;
+  const wBadge = $("#budget-wallet-badge");
+  if (wBadge) {
+    if (state.wallet) {
+      const wm = getWalletMeta(state.wallet);
+      wBadge.textContent = `${wm.icon} ${wm.name}`;
+    } else {
+      wBadge.textContent = "🌐 Tất cả ví";
+    }
+  }
   renderAlertsInto($("#budgets-alerts"), data.alerts || []);
 
   const budgets = data.budgets || [];
@@ -905,9 +1037,10 @@ async function runAiParse(payload, loadingText) {
   try {
     const provider = $("#ai-provider-override").value;
     const auto_save = $("#toggle-auto-save").checked;
+    const default_wallet = $("#ai-default-wallet").value || state.wallet || "Ví cá nhân";
     const result = await api("/api/ai/parse", {
       method: "POST",
-      body: { ...payload, provider, auto_save, client_date: getLocalDate() },
+      body: { ...payload, provider, auto_save, default_wallet, client_date: getLocalDate() },
     });
 
     if (!result.transactions || !result.transactions.length) {
@@ -966,7 +1099,7 @@ function renderAiSavedCard(result, savedItems) {
             <div class="cat-avatar" style="background:${meta.color}22">${meta.icon}</div>
             <div style="min-width:0">
               <div class="recent-title">${escapeHtml(tx.description || tx.category)}</div>
-              <div class="recent-meta">${escapeHtml(tx.date)} • ${escapeHtml(tx.category)}${tx.merchant ? " • " + escapeHtml(tx.merchant) : ""}</div>
+              <div class="recent-meta">${escapeHtml(tx.date)} • ${getWalletMeta(tx.wallet).icon} ${escapeHtml(tx.wallet || "Ví cá nhân")} • ${escapeHtml(tx.category)}${tx.merchant ? " • " + escapeHtml(tx.merchant) : ""}</div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
@@ -1025,6 +1158,13 @@ function renderDraftRows() {
         )
         .join("");
 
+      const walletOpts = (state.wallets || [{ name: "Ví cá nhân", icon: "👤" }])
+        .map(
+          (w) =>
+            `<option value="${escapeHtml(w.name)}" ${w.name === (tx.wallet || "Ví cá nhân") ? "selected" : ""}>${w.icon} ${escapeHtml(w.name)}</option>`
+        )
+        .join("");
+
       return `
         <div class="review-row" data-idx="${idx}">
           <input type="date" data-field="date" value="${escapeHtml(tx.date)}" />
@@ -1036,7 +1176,8 @@ function renderDraftRows() {
           <input type="number" data-field="amount" value="${tx.amount}" min="0" step="any" placeholder="Số tiền" />
           <input type="text" data-field="description" value="${escapeHtml(tx.description)}" placeholder="Mô tả" />
           <button class="btn btn-danger btn-xs" type="button" data-remove-draft="${idx}" title="Xóa dòng">✕</button>
-          <div class="review-row-extra">
+          <div class="review-row-extra" style="grid-template-columns:160px 1fr 1fr">
+            <select data-field="wallet">${walletOpts}</select>
             <input type="text" data-field="merchant" value="${escapeHtml(tx.merchant || "")}" placeholder="Cửa hàng / Đối tác" />
             <input type="text" data-field="note" value="${escapeHtml(tx.note || "")}" placeholder="Ghi chú" />
           </div>
@@ -1199,16 +1340,18 @@ async function loadTransactions() {
 
 function renderTransactionsTable() {
   const kw = $("#tx-search").value.trim().toLowerCase();
+  const fWallet = $("#tx-filter-wallet").value;
   const fType = $("#tx-filter-type").value;
   const fCat = $("#tx-filter-cat").value;
   const fSource = $("#tx-filter-source").value;
 
   const filtered = state.transactions.filter((tx) => {
+    if (fWallet && (tx.wallet || "Ví cá nhân") !== fWallet) return false;
     if (fType && tx.type !== fType) return false;
     if (fCat && tx.category !== fCat) return false;
     if (fSource && tx.source !== fSource) return false;
     if (kw) {
-      const hay = `${tx.description} ${tx.merchant} ${tx.note} ${tx.category}`.toLowerCase();
+      const hay = `${tx.description} ${tx.merchant} ${tx.note} ${tx.category} ${tx.wallet || ""}`.toLowerCase();
       if (!hay.includes(kw)) return false;
     }
     return true;
@@ -1268,10 +1411,14 @@ function renderTransactionsTable() {
   tbody.innerHTML = filtered
     .map((tx) => {
       const meta = getCategoryMeta(tx.category);
+      const wMeta = getWalletMeta(tx.wallet);
       const isInc = tx.type === "income";
       return `
         <tr>
           <td><strong>${escapeHtml(tx.date)}</strong></td>
+          <td><span class="pill" style="background:${wMeta.color}1a;color:${wMeta.color}">${wMeta.icon} ${escapeHtml(
+        wMeta.name
+      )}</span></td>
           <td><span class="pill" style="background:${meta.color}1f;color:${meta.color}">${meta.icon} ${escapeHtml(
         tx.category
       )}</span></td>
@@ -1296,6 +1443,7 @@ function openTxModal(tx = null) {
   $("#tx-modal").classList.remove("hidden");
   $("#tx-modal-title").textContent = tx ? "Chỉnh sửa giao dịch" : "Thêm giao dịch thủ công";
   $("#m-id").value = tx ? tx.id : "";
+  $("#m-wallet").value = tx ? tx.wallet || "Ví cá nhân" : state.wallet || state.wallets[0]?.name || "Ví cá nhân";
   $("#m-type").value = tx ? tx.type : "expense";
   $("#m-date").value = tx ? tx.date : getLocalDate();
   populateModalCategories($("#m-type").value, tx ? tx.category : "");
@@ -1307,6 +1455,39 @@ function openTxModal(tx = null) {
 
 function closeTxModal() {
   $("#tx-modal").classList.add("hidden");
+}
+
+/* ==================== WALLET MODAL (CREATE / EDIT / TRANSFER) ==================== */
+
+function setWalletModalTab(tab) {
+  $$("#wallet-modal [data-wtab]").forEach((b) => b.classList.toggle("active", b.dataset.wtab === tab));
+  $("#wallet-form").classList.toggle("hidden", tab !== "create");
+  $("#transfer-form").classList.toggle("hidden", tab !== "transfer");
+  $("#wallet-modal-title").textContent =
+    tab === "transfer" ? "🔄 Chuyển tiền giữa các ví" : $("#w-id").value ? "✏️ Chỉnh sửa ví" : "＋ Tạo ví mới";
+}
+
+function openWalletModal(wallet = null, tab = "create") {
+  $("#wallet-modal").classList.remove("hidden");
+  $("#w-id").value = wallet ? wallet.id : "";
+  $("#w-name").value = wallet ? wallet.name : "";
+  const icon = wallet ? wallet.icon || "👛" : "👛";
+  $("#w-icon").value = icon;
+  $$("#w-emoji-picker .emoji-opt").forEach((b) => b.classList.toggle("active", b.dataset.emoji === icon));
+  $("#w-color").value = wallet ? wallet.color || "#4f46e5" : "#4f46e5";
+  $("#w-balance").value = wallet ? String(wallet.initial_balance || 0) : "0";
+  $("#w-note").value = wallet ? wallet.note || "" : "";
+  $("#btn-delete-wallet").classList.toggle("hidden", !wallet);
+
+  $("#tr-date").value = getLocalDate();
+  $("#tr-amount").value = "";
+  $("#tr-note").value = "";
+  populateWalletSelects();
+  setWalletModalTab(tab);
+}
+
+function closeWalletModal() {
+  $("#wallet-modal").classList.add("hidden");
 }
 
 /* ==================== SETTINGS VIEW ==================== */
@@ -1592,16 +1773,140 @@ function bindEvents() {
     }
   });
 
+  // Wallet switcher, cards & modal events
+  $("#wallet-switcher").addEventListener("change", (e) => setActiveWallet(e.target.value));
+  $("#btn-open-wallet-modal").addEventListener("click", () => openWalletModal(null, "create"));
+  $("#btn-dash-add-wallet").addEventListener("click", () => openWalletModal(null, "create"));
+  $("#btn-open-transfer").addEventListener("click", () => openWalletModal(null, "transfer"));
+  $("#wallet-modal-close").addEventListener("click", closeWalletModal);
+  $("#wallet-modal-cancel").addEventListener("click", closeWalletModal);
+  $("#transfer-cancel").addEventListener("click", closeWalletModal);
+  $("#wallet-modal-backdrop").addEventListener("click", closeWalletModal);
+  $$("#wallet-modal [data-wtab]").forEach((btn) =>
+    btn.addEventListener("click", () => setWalletModalTab(btn.dataset.wtab))
+  );
+  $$("#w-emoji-picker .emoji-opt").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      $$("#w-emoji-picker .emoji-opt").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      $("#w-icon").value = btn.dataset.emoji;
+    })
+  );
+
+  $("#dashboard-wallets-grid").addEventListener("click", (e) => {
+    if (e.target.closest("#btn-card-add-wallet")) {
+      openWalletModal(null, "create");
+      return;
+    }
+    const editBtn = e.target.closest("[data-edit-wallet]");
+    if (editBtn) {
+      e.stopPropagation();
+      const w = state.wallets.find((x) => x.id === editBtn.dataset.editWallet);
+      if (w) openWalletModal(w, "create");
+      return;
+    }
+    const card = e.target.closest("[data-select-wallet]");
+    if (card) {
+      setActiveWallet(card.dataset.selectWallet);
+    }
+  });
+
+  $("#wallet-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const id = $("#w-id").value.trim();
+    const name = $("#w-name").value.trim();
+    if (!name) return toast("Vui lòng nhập tên ví.", "warning");
+    const balRaw = $("#w-balance").value.trim();
+    const initial_balance = balRaw === "" || balRaw === "0" ? 0 : parseVndInput(balRaw);
+    const btn = $("#btn-save-wallet");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/wallets", {
+        method: "POST",
+        body: {
+          id: id || undefined,
+          name,
+          icon: $("#w-icon").value || "👛",
+          color: $("#w-color").value || "#4f46e5",
+          initial_balance,
+          note: $("#w-note").value.trim(),
+        },
+      });
+      state.wallets = res.wallets || state.wallets;
+      populateWalletSelects();
+      closeWalletModal();
+      toast(id ? `Đã cập nhật ví "${name}"!` : `Đã tạo ví mới "${name}"!`, "success");
+      await loadDashboard();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#btn-delete-wallet").addEventListener("click", async () => {
+    const id = $("#w-id").value.trim();
+    const name = $("#w-name").value.trim();
+    if (!id) return;
+    if (!confirm(`Xóa ví "${name}"? Các giao dịch cũ của ví này sẽ tự động chuyển về ví còn lại.`)) return;
+    try {
+      const res = await api(`/api/wallets/${encodeURIComponent(id)}`, { method: "DELETE" });
+      state.wallets = res.wallets || [];
+      if (state.wallet === name) state.wallet = "";
+      populateWalletSelects();
+      closeWalletModal();
+      toast(`Đã xóa ví "${name}".`, "success");
+      await loadDashboard();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  $("#transfer-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const from_wallet = $("#tr-from").value;
+    const to_wallet = $("#tr-to").value;
+    const amount = parseVndInput($("#tr-amount").value);
+    if (!amount || amount <= 0) return toast("Vui lòng nhập số tiền chuyển hợp lệ (VD: 2tr, 500k).", "warning");
+    if (from_wallet === to_wallet) return toast("Ví nguồn và ví đích phải khác nhau.", "warning");
+    const btn = $("#btn-submit-transfer");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/wallets/transfer", {
+        method: "POST",
+        body: {
+          from_wallet,
+          to_wallet,
+          amount,
+          date: $("#tr-date").value || getLocalDate(),
+          note: $("#tr-note").value.trim(),
+        },
+      });
+      closeWalletModal();
+      toast(res.message || "Đã chuyển tiền giữa ví thành công!", "success");
+      await loadDashboard();
+      if (state.view === "transactions") await loadTransactions();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // Transactions filters & CRUD
-  ["#tx-search", "#tx-filter-type", "#tx-filter-cat", "#tx-filter-source"].forEach((sel) =>
+  ["#tx-search", "#tx-filter-wallet", "#tx-filter-type", "#tx-filter-cat", "#tx-filter-source"].forEach((sel) =>
     $(sel).addEventListener("input", renderTransactionsTable)
   );
   $("#tx-all-time").addEventListener("change", loadTransactions);
   $("#btn-add-manual").addEventListener("click", () => openTxModal(null));
   $("#btn-export-csv").addEventListener("click", () => {
     const allTime = $("#tx-all-time").checked;
-    const url = allTime ? "/api/export/csv" : `/api/export/csv?month=${encodeURIComponent(state.month)}`;
-    window.location.href = url;
+    const params = new URLSearchParams();
+    if (!allTime) params.set("month", state.month);
+    const fw = $("#tx-filter-wallet").value || state.wallet;
+    if (fw) params.set("wallet", fw);
+    const qs = params.toString();
+    window.location.href = qs ? `/api/export/csv?${qs}` : "/api/export/csv";
   });
 
   $("#tx-table-body").addEventListener("click", async (e) => {
@@ -1633,6 +1938,7 @@ function bindEvents() {
     e.preventDefault();
     const id = $("#m-id").value;
     const payload = {
+      wallet: $("#m-wallet").value || "Ví cá nhân",
       type: $("#m-type").value,
       date: $("#m-date").value,
       category: $("#m-category").value,
@@ -1672,7 +1978,7 @@ function bindEvents() {
     try {
       await api("/api/budgets", {
         method: "POST",
-        body: { month: state.month, category, amount },
+        body: { month: state.month, wallet: state.wallet, category, amount },
       });
       $("#budget-amount").value = "";
       toast(`Đã lưu hạn mức ${formatVND(amount)} cho tháng ${state.month}!`, "success");
@@ -1692,7 +1998,7 @@ function bindEvents() {
     if (!confirm("Xóa hạn mức ngân sách này?")) return;
     try {
       await api(
-        `/api/budgets?month=${encodeURIComponent(state.month)}&category=${encodeURIComponent(category)}`,
+        `/api/budgets?month=${encodeURIComponent(state.month)}&category=${encodeURIComponent(category)}&wallet=${encodeURIComponent(state.wallet)}`,
         { method: "DELETE" }
       );
       toast("Đã xóa hạn mức.", "success");
